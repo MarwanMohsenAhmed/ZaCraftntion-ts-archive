@@ -1,7 +1,11 @@
 // packages/ui/src/editor/selection.ts
 // Pure, non-DOM selection & selected-keyframe reconciliation helpers after Live Reload / Undo / Redo.
 
-import type { Scene, TrackTargetPath } from "@minecraft-animation-engine/core";
+import {
+  getPaletteEntryKey,
+  type Scene,
+  type TrackTargetPath,
+} from "@minecraft-animation-engine/core";
 import type { EditorSelection } from "@minecraft-animation-engine/renderer-three";
 import { findBlockAt, findKeyframeAt } from "./inverse.js";
 
@@ -13,7 +17,7 @@ export interface SelectedKeyframeRef {
 /**
  * Reconciles the current editor selection against an updated authoritative scene.
  * - If a selected block was deleted, returns `null`.
- * - If a selected block's blockId changed, returns updated block selection.
+ * - If a selected block's blockId or props changed, returns an updated block selection.
  * - Steve and camera selections are preserved.
  */
 export function reconcileSelection(
@@ -28,14 +32,27 @@ export function reconcileSelection(
   if (found === null) {
     return null;
   }
-  if (found.blockId !== selection.blockId) {
-    return {
-      kind: "block",
-      pos: [selection.pos[0], selection.pos[1], selection.pos[2]],
-      blockId: found.blockId,
-    };
+  const sameId = found.blockId === selection.blockId;
+  const sameProps =
+    getPaletteEntryKey(found.blockId, found.props) ===
+    getPaletteEntryKey(selection.blockId, selection.props);
+  if (sameId && sameProps) {
+    return selection;
   }
-  return selection;
+  const next: {
+    kind: "block";
+    pos: [number, number, number];
+    blockId: string;
+    props?: Readonly<Record<string, string>>;
+  } = {
+    kind: "block",
+    pos: [selection.pos[0], selection.pos[1], selection.pos[2]],
+    blockId: found.blockId,
+  };
+  if (found.props !== undefined && Object.keys(found.props).length > 0) {
+    next.props = { ...found.props };
+  }
+  return next;
 }
 
 /**

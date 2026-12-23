@@ -144,7 +144,7 @@ export function buildWalkAnimationOp(
   if (!isFiniteVec3(from) || !isFiniteVec3(to)) {
     return { ok: false, error: "Start and end coordinates must be finite numbers." };
   }
-  if (!Number.isFinite(speed) || speed <= 0 || speed > 50) {
+  if (!Number.isFinite(speed) || speed < 0.1 || speed > 50) {
     return { ok: false, error: "Speed must be between 0.1 and 50 blocks/sec." };
   }
   if (!Number.isInteger(startFrame) || startFrame < 0 || startFrame >= maxFrame) {
@@ -450,10 +450,17 @@ export function buildMultiSegmentWalkOp(
 
   const maxFrame = scene.meta.durationFrames;
   const allOps: NonBatchOperation[] = [];
+  const segments: Array<{
+    startFrame: number;
+    endFrame: number;
+    yawDeg: number;
+    unwrappedYawDeg: number;
+  }> = [];
   let cursorFrame = options.startFrame;
   let totalDist = 0;
   let totalSteps = 0;
   let lastYaw = 0;
+  let prevUnwrappedYaw = 0;
   let clamped = false;
 
   for (let i = 0; i < waypoints.length - 1; i++) {
@@ -472,8 +479,26 @@ export function buildMultiSegmentWalkOp(
       return seg;
     }
     if (seg.op.type === "batch") {
-      allOps.push(...seg.op.ops);
+      for (const op of seg.op.ops) {
+        // Root yaw is merged across segments below so corners hold the current heading.
+        if (op.type === "kf.set" && op.targetPath === "steve.root.rot") continue;
+        allOps.push(op);
+      }
     }
+    const rawYaw = seg.summary.yawDeg;
+    let unwrappedYawDeg = rawYaw;
+    if (segments.length > 0) {
+      let delta = ((rawYaw - prevUnwrappedYaw + 540) % 360 + 360) % 360 - 180;
+      if (delta === -180) delta = 180;
+      unwrappedYawDeg = prevUnwrappedYaw + delta;
+    }
+    prevUnwrappedYaw = unwrappedYawDeg;
+    segments.push({
+      startFrame: seg.summary.startFrame,
+      endFrame: seg.summary.endFrame,
+      yawDeg: rawYaw,
+      unwrappedYawDeg,
+    });
     totalDist += seg.summary.distance;
     totalSteps += seg.summary.stepCount;
     lastYaw = seg.summary.yawDeg;
@@ -481,8 +506,34 @@ export function buildMultiSegmentWalkOp(
     cursorFrame = seg.summary.endFrame;
   }
 
-  if (allOps.length === 0) {
+  if (allOps.length === 0 || segments.length === 0) {
     return { ok: false, error: "Not enough frames remaining on the timeline." };
+  }
+
+  // Hold each segment's heading until its corner, then turn to the next segment's
+  // heading over the first frame after the corner (no early diagonal drift).
+  const rotationByFrame = new Map<number, number>();
+  const firstSegment = segments[0]!;
+  rotationByFrame.set(firstSegment.startFrame, firstSegment.unwrappedYawDeg);
+  for (let i = 0; i < segments.length - 1; i++) {
+    const current = segments[i]!;
+    const next = segments[i + 1]!;
+    rotationByFrame.set(current.endFrame, current.unwrappedYawDeg);
+    const turnFrame = Math.min(current.endFrame + 1, maxFrame);
+    if (turnFrame > current.endFrame) {
+      rotationByFrame.set(turnFrame, next.unwrappedYawDeg);
+    }
+  }
+  const lastSegment = segments[segments.length - 1]!;
+  rotationByFrame.set(lastSegment.endFrame, lastSegment.unwrappedYawDeg);
+  for (const [frame, yawDeg] of [...rotationByFrame.entries()].sort((a, b) => a[0] - b[0])) {
+    allOps.push({
+      type: "kf.set",
+      targetPath: "steve.root.rot",
+      frame,
+      value: [0, yawDeg, 0],
+      easing: "linear",
+    });
   }
 
   return {

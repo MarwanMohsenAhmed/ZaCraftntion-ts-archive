@@ -17,8 +17,10 @@ class SceneBuilder {
     this.ops = [];
   }
 
-  set(x, y, z, blockId) {
-    this.ops.push({ type: "block.set", pos: [x, y, z], blockId });
+  set(x, y, z, blockId, props) {
+    const op = { type: "block.set", pos: [x, y, z], blockId };
+    if (props !== undefined) op.props = { ...props };
+    this.ops.push(op);
     return this;
   }
 
@@ -27,13 +29,15 @@ class SceneBuilder {
     return this;
   }
 
-  fill(x1, y1, z1, x2, y2, z2, blockId) {
-    this.ops.push({
+  fill(x1, y1, z1, x2, y2, z2, blockId, props) {
+    const op = {
       type: "block.fill",
       from: [x1, y1, z1],
       to: [x2, y2, z2],
       blockId,
-    });
+    };
+    if (props !== undefined) op.props = { ...props };
+    this.ops.push(op);
     return this;
   }
 
@@ -181,15 +185,40 @@ export function buildVillageScene() {
 
   // ---- 1. Village Well (center-back) ----
   b.hollowBox(-2, 0, -7, 1, 0, -4, "minecraft:cobblestone");
-  b.fill(-1, -1, -6, 0, -1, -5, "minecraft:water");
-  // Corner posts
-  b.fill(-2, 1, -7, -2, 2, -7, "minecraft:oak_log");
-  b.fill(1, 1, -7, 1, 2, -7, "minecraft:oak_log");
-  b.fill(-2, 1, -4, -2, 2, -4, "minecraft:oak_log");
-  b.fill(1, 1, -4, 1, 2, -4, "minecraft:oak_log");
-  // Roof over well
-  b.fill(-2, 3, -7, 1, 3, -4, "minecraft:cobblestone");
-  b.fill(-1, 4, -6, 0, 4, -5, "minecraft:stone_bricks");
+  b.fill(-1, -1, -6, 0, -1, -5, "minecraft:water", { level: "0" });
+  // Fence posts and rails around the well rim (linked to each other)
+  b.fill(-2, 1, -7, -2, 2, -7, "minecraft:oak_fence");
+  b.fill(1, 1, -7, 1, 2, -7, "minecraft:oak_fence");
+  b.fill(-2, 1, -4, -2, 2, -4, "minecraft:oak_fence");
+  b.fill(1, 1, -4, 1, 2, -4, "minecraft:oak_fence");
+  b.fill(-1, 1, -7, 0, 1, -7, "minecraft:oak_fence");
+  b.fill(-1, 1, -4, 0, 1, -4, "minecraft:oak_fence");
+  b.fill(-2, 1, -6, -2, 1, -5, "minecraft:oak_fence");
+  b.fill(1, 1, -6, 1, 1, -5, "minecraft:oak_fence");
+  // Standing torches beside the well
+  b.set(-3, 0, -5, "minecraft:torch");
+  b.set(2, 0, -5, "minecraft:torch");
+  // Pitched oak stair roof over well
+  b.fill(-2, 3, -7, 1, 3, -7, "minecraft:oak_stairs", {
+    facing: "north",
+    half: "bottom",
+    shape: "straight",
+  });
+  b.fill(-2, 3, -4, 1, 3, -4, "minecraft:oak_stairs", {
+    facing: "south",
+    half: "bottom",
+    shape: "straight",
+  });
+  b.fill(-2, 4, -6, 1, 4, -6, "minecraft:oak_stairs", {
+    facing: "north",
+    half: "bottom",
+    shape: "straight",
+  });
+  b.fill(-2, 4, -5, 1, 4, -5, "minecraft:oak_stairs", {
+    facing: "south",
+    half: "bottom",
+    shape: "straight",
+  });
 
   // ---- 2. Classic Oak Cottage (left, facing +Z road) ----
   // Floor & cobblestone foundation
@@ -220,13 +249,37 @@ export function buildVillageScene() {
   b.set(-7, 1, -9, "minecraft:glass");
   // Top plank plate
   b.fill(-10, 3, -9, -5, 3, -4, "minecraft:oak_planks");
-  // Pitched spruce roof with 1-block overhang
-  b.fill(-11, 3, -10, -4, 3, -10, "minecraft:spruce_planks");
-  b.fill(-11, 3, -3, -4, 3, -3, "minecraft:spruce_planks");
-  b.fill(-11, 4, -9, -4, 4, -9, "minecraft:spruce_planks");
-  b.fill(-11, 4, -4, -4, 4, -4, "minecraft:spruce_planks");
-  b.fill(-11, 5, -8, -4, 5, -8, "minecraft:spruce_planks");
-  b.fill(-11, 5, -5, -4, 5, -5, "minecraft:spruce_planks");
+  // Pitched spruce stair roof with 1-block overhang
+  b.fill(-11, 3, -10, -4, 3, -10, "minecraft:spruce_stairs", {
+    facing: "north",
+    half: "bottom",
+    shape: "straight",
+  });
+  b.fill(-11, 3, -3, -4, 3, -3, "minecraft:spruce_stairs", {
+    facing: "south",
+    half: "bottom",
+    shape: "straight",
+  });
+  b.fill(-11, 4, -9, -4, 4, -9, "minecraft:spruce_stairs", {
+    facing: "north",
+    half: "bottom",
+    shape: "straight",
+  });
+  b.fill(-11, 4, -4, -4, 4, -4, "minecraft:spruce_stairs", {
+    facing: "south",
+    half: "bottom",
+    shape: "straight",
+  });
+  b.fill(-11, 5, -8, -4, 5, -8, "minecraft:spruce_stairs", {
+    facing: "north",
+    half: "bottom",
+    shape: "straight",
+  });
+  b.fill(-11, 5, -5, -4, 5, -5, "minecraft:spruce_stairs", {
+    facing: "south",
+    half: "bottom",
+    shape: "straight",
+  });
   b.fill(-11, 6, -7, -4, 6, -6, "minecraft:spruce_planks");
   // Gable ends
   b.fill(-10, 4, -8, -10, 4, -5, "minecraft:oak_planks");
@@ -236,8 +289,10 @@ export function buildVillageScene() {
   // Stone brick chimney
   b.fill(-9, 4, -8, -9, 7, -8, "minecraft:stone_bricks");
   b.set(-9, 8, -8, "minecraft:cobblestone");
-  // Warm porch lantern
+  // Warm porch lantern, wall torch, and oak slab doorstep
   b.set(-7, 2, -3, "minecraft:glowstone");
+  b.set(-9, 1, -3, "minecraft:wall_torch", { facing: "south" });
+  b.set(-8, 0, -3, "minecraft:oak_slab", { type: "bottom" });
 
   // ---- 3. Blacksmith Workshop (right, facing +Z road) ----
   b.fill(4, -1, -9, 9, -1, -4, "minecraft:stone_bricks");
@@ -247,9 +302,14 @@ export function buildVillageScene() {
   b.fill(4, 0, -4, 4, 2, -4, "minecraft:oak_log");
   b.fill(9, 0, -4, 9, 2, -4, "minecraft:oak_log");
   b.fill(6, 0, -4, 6, 2, -4, "minecraft:oak_log");
-  // Flat stone brick roof overhang
+  // Stone brick roof overhang with stone brick slab cap
   b.fill(3, 3, -10, 10, 3, -3, "minecraft:stone_bricks");
-  b.fill(4, 4, -9, 9, 4, -4, "minecraft:cobblestone");
+  b.fill(4, 4, -9, 9, 4, -4, "minecraft:stone_brick_slab", {
+    type: "bottom",
+  });
+  // Wall torches on the forge front wall
+  b.set(5, 2, -6, "minecraft:wall_torch", { facing: "south" });
+  b.set(8, 2, -6, "minecraft:wall_torch", { facing: "south" });
   // Forge lava pit & iron block anvil
   b.set(8, 0, -6, "minecraft:lava");
   b.set(8, 0, -5, "minecraft:stone_bricks");
@@ -265,20 +325,28 @@ export function buildVillageScene() {
   b.hollowBox(4, 0, 4, 9, 0, 9, "minecraft:oak_log");
   b.fill(5, -1, 5, 8, -1, 8, "minecraft:dirt");
   b.fill(6, -1, 5, 7, -1, 8, "minecraft:water");
-  // Lush crop accents along dirt rows
+  // Cross plant flowers, grass, and a sapling along the dirt rows
+  const gardenPlants = [
+    "minecraft:poppy",
+    "minecraft:dandelion",
+    "minecraft:short_grass",
+    "minecraft:oak_sapling",
+  ];
   for (let z = 5; z <= 8; z++) {
-    b.set(5, 0, z, z % 2 === 0 ? "minecraft:oak_leaves" : "minecraft:grass_block");
-    b.set(8, 0, z, z % 2 === 1 ? "minecraft:oak_leaves" : "minecraft:grass_block");
+    b.set(5, 0, z, gardenPlants[z - 5]);
+    b.set(8, 0, z, gardenPlants[8 - z]);
   }
   // Remove front gate block for access
   b.remove(6, 0, 4);
   b.remove(7, 0, 4);
 
-  // ---- 5. Village Pond (front-left) ----
+  // ---- 5. Village Pond (front-left, recessed basin) ----
   b.fill(-9, -1, 4, -5, -1, 8, "minecraft:sand");
-  b.fill(-8, -1, 5, -6, -1, 7, "minecraft:water");
-  b.set(-7, -1, 4, "minecraft:water");
-  b.set(-5, -1, 6, "minecraft:water");
+  b.fill(-8, -1, 5, -6, -1, 7, "minecraft:air");
+  b.fill(-8, -2, 5, -6, -2, 7, "minecraft:water", { level: "0" });
+  b.set(-7, -2, 6, "minecraft:water", { level: "1" });
+  b.set(-7, -1, 4, "minecraft:sand");
+  b.set(-5, -1, 6, "minecraft:sand");
   b.set(-9, 0, 4, "minecraft:cobblestone");
   b.set(-8, 0, 8, "minecraft:oak_leaves");
 

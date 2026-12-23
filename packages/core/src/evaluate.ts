@@ -149,6 +149,25 @@ export function evaluateScene(scene: Scene, frame: number): EvaluatedScene {
     throw new Error(`Cannot evaluate invalid scene: ${summary}`);
   }
 
+  return evaluateSceneBody(scene, frame);
+}
+
+/**
+ * Fast path for scenes already known to satisfy `validateScene` (e.g. loaded
+ * scenes, output of `applyOp`, or a renderer scene validated once in `setScene`).
+ *
+ * Skips schema validation, which otherwise dominates per-frame rendering cost.
+ * Still throws if `frame` is non-finite or camera `pos`/`target` coincide.
+ * Callers with untrusted input must use `evaluateScene` instead.
+ */
+export function evaluateValidatedScene(scene: Scene, frame: number): EvaluatedScene {
+  if (typeof frame !== "number" || !Number.isFinite(frame)) {
+    throw new Error(`Invalid evaluation frame: expected finite number, got ${String(frame)}.`);
+  }
+  return evaluateSceneBody(scene, frame);
+}
+
+function evaluateSceneBody(scene: Scene, frame: number): EvaluatedScene {
   const partDefById = new Map<RigPartId, RigPartDef>();
   for (const part of scene.rig.parts) {
     partDefById.set(part.id, part);

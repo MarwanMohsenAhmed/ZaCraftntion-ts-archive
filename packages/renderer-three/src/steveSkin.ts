@@ -85,6 +85,69 @@ export const STEVE_SKIN_FACE_RECTS: Readonly<Record<SteveSkinPartId, readonly [R
   ],
 };
 
+export type SteveSkinLayer = "base" | "overlay";
+
+/**
+ * Standard Minecraft 64x64 second-layer ("overlay") UV regions, in the same face
+ * order as `STEVE_SKIN_FACE_RECTS`: [+X, -X, +Y, -Y, +Z, -Z].
+ */
+export const STEVE_SKIN_OVERLAY_FACE_RECTS: Readonly<Record<SteveSkinPartId, readonly [Rect, Rect, Rect, Rect, Rect, Rect]>> = {
+  // Head hat / hair (8x8x8)
+  head: [
+    { x: 48, y: 8, w: 8, h: 8 },  // +X (left side)
+    { x: 32, y: 8, w: 8, h: 8 },  // -X (right side)
+    { x: 40, y: 0, w: 8, h: 8 },  // +Y (top)
+    { x: 48, y: 0, w: 8, h: 8 },  // -Y (bottom)
+    { x: 40, y: 8, w: 8, h: 8 },  // +Z (front)
+    { x: 56, y: 8, w: 8, h: 8 },  // -Z (back)
+  ],
+  // Torso jacket (8x12x4)
+  torso: [
+    { x: 28, y: 36, w: 4, h: 12 }, // +X (left side)
+    { x: 16, y: 36, w: 4, h: 12 }, // -X (right side)
+    { x: 20, y: 32, w: 8, h: 4 },  // +Y (top)
+    { x: 28, y: 32, w: 8, h: 4 },  // -Y (bottom)
+    { x: 20, y: 36, w: 8, h: 12 }, // +Z (front)
+    { x: 32, y: 36, w: 8, h: 12 }, // -Z (back)
+  ],
+  // Right arm sleeve (4x12x4) at x = -0.375
+  rightArm: [
+    { x: 48, y: 36, w: 4, h: 12 }, // +X (inner)
+    { x: 40, y: 36, w: 4, h: 12 }, // -X (outer)
+    { x: 44, y: 32, w: 4, h: 4 },  // +Y (shoulder top)
+    { x: 48, y: 32, w: 4, h: 4 },  // -Y (hand bottom)
+    { x: 44, y: 36, w: 4, h: 12 }, // +Z (front)
+    { x: 52, y: 36, w: 4, h: 12 }, // -Z (back)
+  ],
+  // Left arm sleeve (4x12x4) at x = +0.375
+  leftArm: [
+    { x: 48, y: 52, w: 4, h: 12 }, // +X (outer)
+    { x: 56, y: 52, w: 4, h: 12 }, // -X (inner)
+    { x: 52, y: 48, w: 4, h: 4 },  // +Y (shoulder top)
+    { x: 56, y: 48, w: 4, h: 4 },  // -Y (hand bottom)
+    { x: 52, y: 52, w: 4, h: 12 }, // +Z (front)
+    { x: 60, y: 52, w: 4, h: 12 }, // -Z (back)
+  ],
+  // Right leg pant (4x12x4) at x = -0.125
+  rightLeg: [
+    { x: 8, y: 36, w: 4, h: 12 },  // +X (inner)
+    { x: 0, y: 36, w: 4, h: 12 },  // -X (outer)
+    { x: 4, y: 32, w: 4, h: 4 },   // +Y (hip top)
+    { x: 8, y: 32, w: 4, h: 4 },   // -Y (shoe sole)
+    { x: 4, y: 36, w: 4, h: 12 },  // +Z (front)
+    { x: 12, y: 36, w: 4, h: 12 }, // -Z (back)
+  ],
+  // Left leg pant (4x12x4) at x = +0.125
+  leftLeg: [
+    { x: 0, y: 52, w: 4, h: 12 },  // +X (outer)
+    { x: 8, y: 52, w: 4, h: 12 },  // -X (inner)
+    { x: 4, y: 48, w: 4, h: 4 },   // +Y (hip top)
+    { x: 8, y: 48, w: 4, h: 4 },   // -Y (shoe sole)
+    { x: 4, y: 52, w: 4, h: 12 },  // +Z (front)
+    { x: 12, y: 52, w: 4, h: 12 }, // -Z (back)
+  ],
+};
+
 function hexToRgb(hex: number): [number, number, number] {
   return [(hex >> 16) & 0xff, (hex >> 8) & 0xff, hex & 0xff];
 }
@@ -360,7 +423,98 @@ export function generateDefaultSteveSkinPixels(): Uint8Array<ArrayBuffer> {
   paintLeg(c, STEVE_SKIN_FACE_RECTS.rightLeg);
   paintLeg(c, STEVE_SKIN_FACE_RECTS.leftLeg);
 
+  // ---- SECOND LAYER (overlay): hat, jacket, sleeves, pants ----
+  paintSteveOverlays(c);
+
   return c.pixels;
+}
+
+function paintSteveOverlays(c: SkinCanvas): void {
+  const L = SKIN_LEGEND;
+  // Hair / hat: full top, back and sides, plus a short fringe on the front.
+  const [hatPX, hatNX, hatPY, hatNY, hatPZ, hatNZ] = STEVE_SKIN_OVERLAY_FACE_RECTS.head;
+  c.paintRows(
+    hatPY,
+    [
+      "HHhHHhHH",
+      "HhhlhHhH",
+      "hhlhhhlh",
+      "HHhhHhhH",
+      "hhlhhhHh",
+      "hhHhlhHh",
+      "HhhlhHhH",
+      "HHhHHhHH",
+    ],
+    L,
+  );
+  c.fillRect(hatNY, C.hairDark);
+  c.paintRows(
+    hatPZ,
+    [
+      "HHhHhHHH",
+      "hHhhlhhH",
+      "hhlhhhHh",
+      "........",
+      "........",
+      "........",
+      "........",
+      "........",
+    ],
+    L,
+  );
+  c.paintRows(hatNZ, [
+    "HHhHhHHH",
+    "hhlhhhHh",
+    "hhHhlhhh",
+    "HhhhlhhH",
+    "hhHhHhhh",
+    "hhlhhhHh",
+    "HHhhhhHH",
+    "HHhhHhHH",
+  ], L);
+  const hatSide = [
+    "HHhHhHHH",
+    "hHhhlhhH",
+    "hhlhhlhH",
+    "HHhhHhhH",
+    "hhHhHhhh",
+    "hhlhhhHh",
+    "HHhhhhHH",
+    "HHhHHhHH",
+  ];
+  c.paintRows(hatPX, hatSide, L);
+  c.paintRows(hatNX, hatSide.map((r) => [...r].reverse().join("")), L);
+
+  // Jacket: slightly darker shirt shell around the torso.
+  const jacket = STEVE_SKIN_OVERLAY_FACE_RECTS.torso;
+  c.paintRows(jacket[0], ["qqqq", "qtqq", "qttq", "qqqq", "tqqt", "qqqq", "qtqq", "qqqq", "qqtq", "qqqq", "qqqq", "pppp"], L);
+  c.paintRows(jacket[1], ["qqqq", "qtqq", "qttq", "qqqq", "tqqt", "qqqq", "qtqq", "qqqq", "qqtq", "qqqq", "qqqq", "pppp"], L);
+  c.fillRect(jacket[2], C.shirtDark);
+  c.fillRect(jacket[3], C.pantsDark);
+  c.paintRows(jacket[4], ["qqqqqqqq", "qttttttq", "qqttttqq", "qqtqqqqq", "qtqqqqqq", "qqqqqqqq", "qqtqqqqq", "qqqqqqqq", "qqqqqqqq", "qqqqqqqq", "qqqqqqqq", "qqqqqqqq"], L);
+  c.paintRows(jacket[5], ["qqqqqqqq", "qttttttq", "qqqqqqqq", "qqtqqqqq", "qqqqqqqq", "qqtqqqqq", "qqqqqqqq", "qqqqqqqq", "qqqqqqqq", "qqqqqqqq", "qqqqqqqq", "qqqqqqqq"], L);
+
+  // Sleeves: shirt-colored cuff covering the upper arm, skin-free shell.
+  const sleeveRows = ["TTTT", "TttT", "ttqt", "qqtq", "tttt", "tqqt", "tttt", "ttqt", "qtqq", "qqqq", "qqqq", "qqqq"];
+  for (const part of ["rightArm", "leftArm"] as const) {
+    const rects = STEVE_SKIN_OVERLAY_FACE_RECTS[part];
+    for (const f of [0, 1, 4, 5] as const) {
+      c.paintRows(rects[f], sleeveRows, L);
+    }
+    c.fillRect(rects[2], C.shirtLight);
+    c.fillRect(rects[3], C.shirtDark);
+  }
+
+  // Pants: darker trouser shell.
+  const pantsRows = ["pppp", "pppp", "pjjp", "pppp", "pjjp", "pppp", "ppjp", "pppp", "pjpp", "pppp", "qqqq", "qqqq"];
+  for (const part of ["rightLeg", "leftLeg"] as const) {
+    const rects = STEVE_SKIN_OVERLAY_FACE_RECTS[part];
+    for (const f of [0, 1, 4, 5] as const) {
+      c.paintRows(rects[f], pantsRows, L);
+    }
+    c.fillRect(rects[2], C.pantsDark);
+    c.fillRect(rects[3], C.sole);
+  }
 }
 
 /**
@@ -393,8 +547,9 @@ export function createDefaultSteveSkinTexture(): THREE.DataTexture {
 export function applySteveSkinUVs(
   geometry: THREE.BoxGeometry,
   partId: SteveSkinPartId,
+  layer: SteveSkinLayer = "base",
 ): void {
-  const rects = STEVE_SKIN_FACE_RECTS[partId];
+  const rects = layer === "overlay" ? STEVE_SKIN_OVERLAY_FACE_RECTS[partId] : STEVE_SKIN_FACE_RECTS[partId];
   const uvAttr = geometry.getAttribute("uv") as THREE.BufferAttribute;
   const inv = 1 / STEVE_SKIN_SIZE;
   const halfTexel = 0.25 * inv;
@@ -416,4 +571,79 @@ export function applySteveSkinUVs(
   }
 
   uvAttr.needsUpdate = true;
+}
+
+export const LEGACY_SKIN_WIDTH = 64;
+export const LEGACY_SKIN_HEIGHT = 32;
+
+/**
+ * Returns true for the legacy 64x32 player skin format (no left limbs, no body overlays).
+ */
+export function detectLegacySkin(width: number, height: number): boolean {
+  return width === LEGACY_SKIN_WIDTH && height === LEGACY_SKIN_HEIGHT;
+}
+
+/**
+ * Copies each 16x16 limb block from a legacy right limb into the modern left limb
+ * position, mirroring every face horizontally and swapping the inner/outer side faces
+ * (standard Minecraft legacy skin upgrade).
+ */
+function mirrorLimbBlock(
+  source: Uint8Array,
+  dest: Uint8Array,
+  srcX: number,
+  dstX: number,
+): void {
+  // Both source and destination limb blocks span 16 image-space rows that map to the
+  // same bottom-up data rows 0..15 (legacy image y16..31, modern image y48..63).
+  for (let ly = 0; ly < 16; ly++) {
+    const dataRow = 15 - ly;
+    for (let lx = 0; lx < 16; lx++) {
+      const sx = lx < 12 ? 11 - lx : 27 - lx;
+      const srcOffset = (dataRow * LEGACY_SKIN_WIDTH + (srcX + sx)) * 4;
+      if (source[srcOffset + 3] === 0) continue;
+      const dstOffset = (dataRow * STEVE_SKIN_SIZE + (dstX + lx)) * 4;
+      dest[dstOffset] = source[srcOffset]!;
+      dest[dstOffset + 1] = source[srcOffset + 1]!;
+      dest[dstOffset + 2] = source[srcOffset + 2]!;
+      dest[dstOffset + 3] = 255;
+    }
+  }
+}
+
+/**
+ * Upgrades a 64x32 legacy RGBA skin (bottom-up WebGL layout, as produced by the
+ * generated skin buffers) to 64x64. The legacy top half is copied to the modern top
+ * half and the right arm/leg are mirrored into the modern left arm/leg regions.
+ * Unused regions stay fully transparent.
+ */
+export function upgradeLegacySkinPixels(pixels: Uint8Array): Uint8Array<ArrayBuffer> {
+  const expected = LEGACY_SKIN_WIDTH * LEGACY_SKIN_HEIGHT * 4;
+  if (pixels.length !== expected) {
+    throw new RangeError(
+      `upgradeLegacySkinPixels expected ${expected} bytes (64x32 RGBA), received ${pixels.length}`,
+    );
+  }
+  const dest = new Uint8Array(new ArrayBuffer(STEVE_SKIN_SIZE * STEVE_SKIN_SIZE * 4));
+
+  // Legacy data rows 0..31 map to modern data rows 32..63 (both bottom-up).
+  for (let row = 0; row < LEGACY_SKIN_HEIGHT; row++) {
+    const srcRowOffset = row * LEGACY_SKIN_WIDTH * 4;
+    const dstRowOffset = (row + 32) * STEVE_SKIN_SIZE * 4;
+    for (let x = 0; x < LEGACY_SKIN_WIDTH; x++) {
+      const srcOffset = srcRowOffset + x * 4;
+      if (pixels[srcOffset + 3] === 0) continue;
+      const dstOffset = dstRowOffset + x * 4;
+      dest[dstOffset] = pixels[srcOffset]!;
+      dest[dstOffset + 1] = pixels[srcOffset + 1]!;
+      dest[dstOffset + 2] = pixels[srcOffset + 2]!;
+      dest[dstOffset + 3] = 255;
+    }
+  }
+
+  // Right leg (0,16) -> modern left leg (16,48); right arm (40,16) -> modern left arm (32,48).
+  mirrorLimbBlock(pixels, dest, 0, 16);
+  mirrorLimbBlock(pixels, dest, 40, 32);
+
+  return dest;
 }

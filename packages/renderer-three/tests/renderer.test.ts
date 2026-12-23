@@ -15,6 +15,7 @@ import {
   KNOWN_BLOCK_COLORS,
   buildBlockInstanceData,
   getBlockColorHex,
+  getBlockTextureTint,
 } from "../src/blocks.js";
 import {
   STEVE_MESH_PART_IDS,
@@ -61,6 +62,52 @@ describe("getBlockColorHex", () => {
     expect(first).toBeGreaterThanOrEqual(0);
     expect(first).toBeLessThanOrEqual(0xffffff);
     expect(first).not.toBe(other);
+  });
+
+  it("ignores omitted and empty props and derives deterministic props-aware colors", () => {
+    const base = getBlockColorHex("minecraft:oak_log");
+    expect(getBlockColorHex("minecraft:oak_log", {})).toBe(base);
+    expect(getBlockColorHex("minecraft:oak_log", undefined)).toBe(base);
+
+    const axisX = getBlockColorHex("minecraft:oak_log", { axis: "x" });
+    const axisXOrder = getBlockColorHex("minecraft:oak_log", { axis: "x" });
+    const axisY = getBlockColorHex("minecraft:oak_log", { axis: "y" });
+    const extraProp = getBlockColorHex("minecraft:oak_log", { axis: "x", powered: "true" });
+
+    expect(axisX).toBe(axisXOrder);
+    expect(axisX).not.toBe(base);
+    expect(axisY).not.toBe(base);
+    expect(axisX).not.toBe(axisY);
+    expect(extraProp).not.toBe(axisX);
+    expect(axisX).toBeGreaterThanOrEqual(0);
+    expect(axisX).toBeLessThanOrEqual(0xffffff);
+  });
+
+  it("is key-order independent for props colors", () => {
+    const a = getBlockColorHex("minecraft:oak_log", { axis: "x", waterlogged: "false" });
+    const b = getBlockColorHex("minecraft:oak_log", { waterlogged: "false", axis: "x" });
+    expect(a).toBe(b);
+  });
+});
+
+describe("getBlockTextureTint", () => {
+  it("returns white for absent or empty props", () => {
+    expect(getBlockTextureTint("minecraft:oak_log")).toEqual([1, 1, 1]);
+    expect(getBlockTextureTint("minecraft:oak_log", {})).toEqual([1, 1, 1]);
+  });
+
+  it("returns deterministic, bounded multiplicative tints for non-empty props", () => {
+    const axisX = getBlockTextureTint("minecraft:oak_log", { axis: "x" });
+    const axisXAgain = getBlockTextureTint("minecraft:oak_log", { axis: "x" });
+    const axisY = getBlockTextureTint("minecraft:oak_log", { axis: "y" });
+
+    expect(axisX).toEqual(axisXAgain);
+    expect(axisX).not.toEqual([1, 1, 1]);
+    expect(axisX).not.toEqual(axisY);
+    for (const channel of [...axisX, ...axisY]) {
+      expect(channel).toBeGreaterThanOrEqual(0);
+      expect(channel).toBeLessThanOrEqual(1);
+    }
   });
 });
 
@@ -130,6 +177,48 @@ describe("buildBlockInstanceData", () => {
     expect(data.matrices[lastOffset + 5]).toBe(1);
     expect(data.matrices[lastOffset + 10]).toBe(1);
     expect(data.matrices[lastOffset + 15]).toBe(1);
+  });
+
+  it("keeps same-id entries with different props separate, colors them, and exposes props only when non-empty", () => {
+    let scene = createDefaultScene();
+    scene = mustApply(scene, {
+      type: "block.set",
+      pos: [0, 0, 0],
+      blockId: "minecraft:oak_log",
+      props: { axis: "x" },
+    });
+    scene = mustApply(scene, {
+      type: "block.set",
+      pos: [1, 0, 0],
+      blockId: "minecraft:oak_log",
+    });
+    scene = mustApply(scene, {
+      type: "block.set",
+      pos: [2, 0, 0],
+      blockId: "minecraft:oak_log",
+      props: { axis: "y" },
+    });
+
+    const data = buildBlockInstanceData(scene);
+    expect(data.count).toBe(3);
+    expect(data.entries).toEqual([
+      { pos: [0, 0, 0], blockId: "minecraft:oak_log", props: { axis: "x" } },
+      { pos: [1, 0, 0], blockId: "minecraft:oak_log" },
+      { pos: [2, 0, 0], blockId: "minecraft:oak_log", props: { axis: "y" } },
+    ]);
+    expect("props" in data.entries[1]!).toBe(false);
+
+    const hexAt = (i: number): number => {
+      const o = i * 3;
+      return (
+        (Math.round((data.colors[o] ?? 0) * 255) << 16) |
+        (Math.round((data.colors[o + 1] ?? 0) * 255) << 8) |
+        Math.round((data.colors[o + 2] ?? 0) * 255)
+      );
+    };
+    expect(hexAt(0)).not.toBe(hexAt(1));
+    expect(hexAt(2)).not.toBe(hexAt(1));
+    expect(hexAt(0)).not.toBe(hexAt(2));
   });
 });
 
@@ -235,6 +324,29 @@ describe("Picking & mapping helpers", () => {
     expect(resolveBlockInstanceHit(data.entries, -1, [0, 1, 0])).toBeNull();
     expect(resolveBlockInstanceHit(data.entries, 2, [0, 1, 0])).toBeNull();
     expect(resolveBlockInstanceHit(data.entries, 0.5, [0, 1, 0])).toBeNull();
+  });
+
+  it("passes block props through to pick hits and omits props when absent", () => {
+    let scene = createDefaultScene();
+    scene = mustApply(scene, {
+      type: "block.set",
+      pos: [0, 0, 0],
+      blockId: "minecraft:oak_log",
+      props: { axis: "x" },
+    });
+    scene = mustApply(scene, {
+      type: "block.set",
+      pos: [1, 0, 0],
+      blockId: "minecraft:stone",
+    });
+
+    const data = buildBlockInstanceData(scene);
+    const hitWithProps = resolveBlockInstanceHit(data.entries, 0, [0, 1, 0]);
+    expect(hitWithProps?.props).toEqual({ axis: "x" });
+
+    const hitPlain = resolveBlockInstanceHit(data.entries, 1, [0, 1, 0]);
+    expect(hitPlain).not.toBeNull();
+    expect("props" in hitPlain!).toBe(false);
   });
 
   it("distinguishes discrete click from orbit drag via threshold", () => {

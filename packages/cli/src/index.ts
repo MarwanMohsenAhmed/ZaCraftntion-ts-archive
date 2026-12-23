@@ -31,3 +31,20 @@ export {
   type ServeServerHandle,
   type ServeServerOptions,
 } from "./serve.js";
+export {
+  gunzipIfNeeded,
+  parseNbt,
+  parseSchematic,
+  type ImportedSchematic,
+  type ImportedSchematicBlock,
+  type NbtLong,
+  type ParsedNbt,
+} from "./schematic.js";
+export {
+  buildFfmpegArgs,
+  parseFramePattern,
+  runFfmpeg,
+  type FfmpegArgsOptions,
+  type FfmpegRunResult,
+  type FramePatternInfo,
+} from "./videoExport.js";

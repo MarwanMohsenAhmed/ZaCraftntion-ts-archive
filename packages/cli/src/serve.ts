@@ -122,6 +122,7 @@ function sendJson(
   res: ServerResponse,
   statusCode: number,
   payload: unknown,
+  extraHeaders?: Record<string, string>,
 ): void {
   const body = JSON.stringify(payload);
   res.writeHead(statusCode, {
@@ -129,6 +130,7 @@ function sendJson(
     "Content-Length": Buffer.byteLength(body, "utf8"),
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
+    ...extraHeaders,
   });
   res.end(body);
 }
@@ -185,6 +187,17 @@ function readRequestBody(
   req: IncomingMessage,
   maxBytes: number,
 ): Promise<string> {
+  const contentLengthHeader = req.headers["content-length"];
+  if (typeof contentLengthHeader === "string") {
+    const declaredBytes = Number(contentLengthHeader);
+    if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
+      // Discard any body bytes the client still sends; the 413 response will
+      // close the connection. Never buffer them.
+      req.resume();
+      return Promise.reject(new PayloadTooLargeError(maxBytes));
+    }
+  }
+
   return new Promise<string>((resolvePromise, rejectPromise) => {
     const chunks: Buffer[] = [];
     let totalBytes = 0;
@@ -192,13 +205,13 @@ function readRequestBody(
 
     const onData = (chunk: Buffer | string): void => {
       if (settled) {
+        // Keep draining without retaining the oversized body in memory.
         return;
       }
       const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
       totalBytes += buf.byteLength;
       if (totalBytes > maxBytes) {
         settled = true;
-        req.pause();
         rejectPromise(new PayloadTooLargeError(maxBytes));
         return;
       }
@@ -283,6 +296,97 @@ function parseRequestUrl(reqUrl: string | undefined): URL | null {
   }
 }
 
+function normalizeHostnameForComparison(hostname: string): string {
+  return hostname.toLowerCase().replace(/^\[/, "").replace(/\]$/, "");
+}
+
+function isIpLiteralHostname(hostname: string): boolean {
+  const normalized = normalizeHostnameForComparison(hostname);
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(normalized)) {
+    return normalized.split(".").every((part) => Number(part) <= 255);
+  }
+  return normalized.includes(":");
+}
+
+/**
+ * Parses a Host header (hostname[:port]) into a normalized hostname and port.
+ * Returns null for malformed values, credentials, paths, or query strings.
+ */
+function parseHostHeader(hostHeader: string): { hostname: string; port: number } | null {
+  if (hostHeader.length === 0 || hostHeader.length > 255) {
+    return null;
+  }
+  if (/[\s/@?#\\]/.test(hostHeader)) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(`http://${hostHeader}`);
+  } catch {
+    return null;
+  }
+  if (
+    parsed.pathname !== "/" ||
+    parsed.search !== "" ||
+    parsed.hash !== "" ||
+    parsed.username !== "" ||
+    parsed.password !== ""
+  ) {
+    return null;
+  }
+  const hostname = normalizeHostnameForComparison(parsed.hostname);
+  if (hostname.length === 0) {
+    return null;
+  }
+  const port = parsed.port === "" ? 80 : Number(parsed.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    return null;
+  }
+  return { hostname, port };
+}
+
+/**
+ * True when an `Origin` header (if present) is exactly same-origin with the request
+ * Host header. Non-browser clients normally omit Origin and are unaffected.
+ */
+function isOriginSameAsHost(originHeader: string, hostHeader: string): boolean {
+  if (originHeader === "null") {
+    return false;
+  }
+  let originUrl: URL;
+  try {
+    originUrl = new URL(originHeader);
+  } catch {
+    return false;
+  }
+  if (originUrl.protocol !== "http:" && originUrl.protocol !== "https:") {
+    return false;
+  }
+  if (
+    originUrl.username !== "" ||
+    originUrl.password !== "" ||
+    originUrl.pathname !== "/" ||
+    originUrl.search !== "" ||
+    originUrl.hash !== ""
+  ) {
+    return false;
+  }
+  const hostParsed = parseHostHeader(hostHeader);
+  if (hostParsed === null) {
+    return false;
+  }
+  const originPort =
+    originUrl.port === ""
+      ? originUrl.protocol === "https:"
+        ? 443
+        : 80
+      : Number(originUrl.port);
+  return (
+    normalizeHostnameForComparison(originUrl.hostname) === hostParsed.hostname &&
+    originPort === hostParsed.port
+  );
+}
+
 export async function startServeServer(
   options: ServeServerOptions,
 ): Promise<ServeServerHandle> {
@@ -309,22 +413,45 @@ export async function startServeServer(
   }
 
   let lastValidRevision = sha256Hex(initialRaw);
-  const recentWrittenRevisions = new Set<string>();
-  const MAX_RECENT_WRITTEN_REVISIONS = 32;
-  function recordWrittenRevision(rev: string): void {
-    recentWrittenRevisions.add(rev);
-    while (recentWrittenRevisions.size > MAX_RECENT_WRITTEN_REVISIONS) {
-      const oldest = recentWrittenRevisions.values().next().value;
-      if (oldest === undefined) break;
-      recentWrittenRevisions.delete(oldest);
-    }
-  }
   let hasExternalError = false;
   let isClosed = false;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let watcher: FSWatcher | null = null;
   let writeQueue: Promise<void> = Promise.resolve();
   let closePromise: Promise<void> | null = null;
+  let boundPort = -1;
+  const normalizedBindHost = normalizeHostnameForComparison(host);
+
+  /**
+   * DNS-rebinding guard: accept loopback names, IP literals, or the explicitly bound
+   * hostname; reject arbitrary Host names on requests addressed to the daemon.
+   */
+  function isAllowedHostHeader(hostHeader: string): boolean {
+    const parsedHost = parseHostHeader(hostHeader);
+    if (parsedHost === null || boundPort < 0) {
+      return false;
+    }
+    if (parsedHost.port !== boundPort) {
+      return false;
+    }
+    return (
+      parsedHost.hostname === "localhost" ||
+      isIpLiteralHostname(parsedHost.hostname) ||
+      parsedHost.hostname === normalizedBindHost
+    );
+  }
+
+  function isRequestHostAndOriginAllowed(req: IncomingMessage): boolean {
+    const hostHeader = req.headers.host;
+    if (typeof hostHeader !== "string" || !isAllowedHostHeader(hostHeader)) {
+      return false;
+    }
+    const originHeader = req.headers.origin;
+    if (originHeader !== undefined && !isOriginSameAsHost(originHeader, hostHeader)) {
+      return false;
+    }
+    return true;
+  }
 
   const wss = new WebSocketServer({ noServer: true });
 
@@ -471,12 +598,33 @@ export async function startServeServer(
     req: IncomingMessage,
     res: ServerResponse,
   ): Promise<void> {
+    const contentType = req.headers["content-type"];
+    const mimeType =
+      typeof contentType === "string"
+        ? contentType.split(";")[0]?.trim().toLowerCase()
+        : undefined;
+    if (mimeType !== "application/json") {
+      sendJson(res, 415, {
+        ok: false,
+        error: "Unsupported Media Type: expected Content-Type application/json.",
+      });
+      return;
+    }
+
     let rawBody: string;
     try {
       rawBody = await readRequestBody(req, MAX_OPS_BODY_BYTES);
     } catch (err) {
       if (err instanceof PayloadTooLargeError) {
-        sendJson(res, 413, { ok: false, error: err.message });
+        // Discard any unread request bytes and close this connection after the
+        // response flushes so an oversized upload cannot hang the socket.
+        req.resume();
+        sendJson(
+          res,
+          413,
+          { ok: false, error: err.message },
+          { Connection: "close" },
+        );
         return;
       }
       sendJson(res, 400, { ok: false, error: "Failed to read request body" });
@@ -493,6 +641,19 @@ export async function startServeServer(
     }
 
     const run = async (): Promise<void> => {
+      // Reconcile any external disk write the debounced watcher has not processed yet;
+      // otherwise this op would silently overwrite it before the watcher fires.
+      const diskSync = await syncFromDisk();
+      if (diskSync === "error") {
+        sendJson(res, 409, {
+          ok: false,
+          error:
+            "Scene file on disk changed externally and could not be loaded; refusing to overwrite it.",
+          revision: lastValidRevision,
+          scene: lastValidScene,
+        });
+        return;
+      }
       if (parsed.baseRevision !== lastValidRevision) {
         sendJson(res, 409, {
           ok: false,
@@ -518,13 +679,12 @@ export async function startServeServer(
 
       const previousScene = lastValidScene;
       const previousRevision = lastValidRevision;
-      const hadNextRevision = recentWrittenRevisions.has(nextRevision);
       const previousHasExternalError = hasExternalError;
 
-      // Update in-memory state BEFORE writing so the watcher ignores self-writes.
+      // Update in-memory state BEFORE writing so the watcher ignores self-writes
+      // (a watcher reload whose hash equals `lastValidRevision` is a self-write).
       lastValidScene = opResult.scene;
       lastValidRevision = nextRevision;
-      recordWrittenRevision(nextRevision);
       hasExternalError = false;
 
       try {
@@ -532,9 +692,6 @@ export async function startServeServer(
       } catch (err) {
         lastValidScene = previousScene;
         lastValidRevision = previousRevision;
-        if (!hadNextRevision) {
-          recentWrittenRevisions.delete(nextRevision);
-        }
         hasExternalError = previousHasExternalError;
         const message = err instanceof Error ? err.message : String(err);
         sendJson(res, 500, {
@@ -578,6 +735,15 @@ export async function startServeServer(
     }
 
     const pathname = parsedUrl.pathname;
+
+    if (!isRequestHostAndOriginAllowed(req)) {
+      if (pathname.startsWith("/api/")) {
+        sendJson(res, 403, { ok: false, error: "Forbidden" });
+      } else {
+        sendText(res, 403, "Forbidden");
+      }
+      return;
+    }
 
     if (pathname === "/api/health") {
       if (req.method !== "GET") {
@@ -637,14 +803,18 @@ export async function startServeServer(
       socket.destroy();
       return;
     }
+    if (!isRequestHostAndOriginAllowed(req)) {
+      socket.destroy();
+      return;
+    }
     wss.handleUpgrade(req, socket, head, (ws) => {
       wss.emit("connection", ws, req);
     });
   });
 
-  async function processExternalFileChange(): Promise<void> {
+  async function syncFromDisk(): Promise<"unchanged" | "changed" | "error"> {
     if (isClosed) {
-      return;
+      return "unchanged";
     }
 
     let raw: string;
@@ -652,7 +822,7 @@ export async function startServeServer(
       raw = await readRawFileWithRetry(resolvedFile);
     } catch (err) {
       if (isClosed) {
-        return;
+        return "unchanged";
       }
       hasExternalError = true;
       const message = err instanceof Error ? err.message : String(err);
@@ -663,19 +833,16 @@ export async function startServeServer(
         message: "Failed to read scene file from disk.",
         details: [`${getErrnoCode(err) ?? "READ_ERROR"}: ${message}`],
       });
-      return;
+      return "error";
     }
 
     if (isClosed) {
-      return;
+      return "unchanged";
     }
 
     const rev = sha256Hex(raw);
-    if (
-      !hasExternalError &&
-      (rev === lastValidRevision || recentWrittenRevisions.has(rev))
-    ) {
-      return;
+    if (!hasExternalError && rev === lastValidRevision) {
+      return "unchanged";
     }
 
     let parsed: unknown;
@@ -691,7 +858,7 @@ export async function startServeServer(
         message: "Invalid JSON in scene file.",
         details: [message],
       });
-      return;
+      return "error";
     }
 
     const validation = validateScene(parsed);
@@ -704,7 +871,7 @@ export async function startServeServer(
         message: `Scene schema validation failed (${validation.issues.length} issue${validation.issues.length === 1 ? "" : "s"}).`,
         details: validation.issues.map(formatValidationIssue),
       });
-      return;
+      return "error";
     }
 
     const validScene = parsed as Scene;
@@ -718,6 +885,7 @@ export async function startServeServer(
       revision: rev,
       scene: validScene,
     });
+    return "changed";
   }
 
   function scheduleExternalReload(): void {
@@ -730,8 +898,12 @@ export async function startServeServer(
     debounceTimer = setTimeout(() => {
       debounceTimer = null;
       const nextTask = writeQueue.then(
-        () => processExternalFileChange(),
-        () => processExternalFileChange(),
+        async () => {
+          await syncFromDisk();
+        },
+        async () => {
+          await syncFromDisk();
+        },
       );
       writeQueue = nextTask.catch(() => {
         // Keep queue alive after any unexpected reload error.
@@ -759,7 +931,7 @@ export async function startServeServer(
     throw new CliError("Failed to determine bound server address.");
   }
 
-  const boundPort = address.port;
+  boundPort = address.port;
   const url = `http://${formatHostForUrl(host)}:${boundPort}`;
 
   watcher = watch(parentDir, { persistent: true }, (_eventType, changedName) => {

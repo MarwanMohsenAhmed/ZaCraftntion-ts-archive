@@ -1,4 +1,5 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -20,6 +21,105 @@ interface WsMsg {
   scene?: Scene;
   message?: string;
   details?: string[];
+}
+
+function rawHttpGet(
+  port: number,
+  path: string,
+  headers: Record<string, string>,
+): Promise<{ status: number; body: string }> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const req = httpRequest(
+      { host: "127.0.0.1", port, path, method: "GET", headers },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () => {
+          resolvePromise({
+            status: res.statusCode ?? 0,
+            body: Buffer.concat(chunks).toString("utf8"),
+          });
+        });
+      },
+    );
+    req.on("error", rejectPromise);
+    req.end();
+  });
+}
+
+function postOversizedBody(
+  port: number,
+  requestHeaders: Record<string, string>,
+  body: string,
+  chunkSize?: number,
+): Promise<{
+  status: number;
+  body: string;
+  connection: string | undefined;
+  socketClosed: boolean;
+}> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    let settled = false;
+    let responseEnded = false;
+    let requestClosed = false;
+    let status = 0;
+    let connection: string | undefined;
+    const chunks: Buffer[] = [];
+
+    const finish = (): void => {
+      if (settled || !responseEnded || !requestClosed) return;
+      settled = true;
+      resolvePromise({
+        status,
+        body: Buffer.concat(chunks).toString("utf8"),
+        connection,
+        socketClosed: requestClosed,
+      });
+    };
+
+    const req = httpRequest(
+      {
+        host: "127.0.0.1",
+        port,
+        path: "/api/ops",
+        method: "POST",
+        headers: requestHeaders,
+      },
+      (res) => {
+        status = res.statusCode ?? 0;
+        connection = res.headers.connection;
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () => {
+          responseEnded = true;
+          finish();
+        });
+      },
+    );
+
+    req.on("error", (err) => {
+      if (responseEnded) {
+        requestClosed = true;
+        finish();
+        return;
+      }
+      if (settled) return;
+      settled = true;
+      rejectPromise(err);
+    });
+    req.on("close", () => {
+      requestClosed = true;
+      finish();
+    });
+
+    if (chunkSize === undefined) {
+      req.end(body, "utf8");
+    } else {
+      for (let offset = 0; offset < body.length; offset += chunkSize) {
+        req.write(body.slice(offset, offset + chunkSize), "utf8");
+      }
+      req.end();
+    }
+  });
 }
 
 function connectWs(wsUrl: string): Promise<{
@@ -185,6 +285,58 @@ describe("mc-anim serve HTTP/WS server and Live Reload", () => {
     expect(await trav2.text()).not.toContain("TOP_SECRET");
   });
 
+  it("rejects oversized fixed-length and chunked POST /api/ops bodies with a readable 413, closes the connection, and stays healthy", async () => {
+    serverHandle = await startServeServer({
+      filePath: sceneFile,
+      host: "127.0.0.1",
+      port: 0,
+      uiDistDir,
+    });
+
+    const diskBefore = await readFile(sceneFile, "utf8");
+    const hugeBody = `{"baseRevision":"x","op":{"type":"block.set","pos":[0,0,0],"blockId":"${"a".repeat(1_100_000)}"}}`;
+
+    // Fixed Content-Length over 1 MiB is rejected early without buffering the body.
+    const fixed = await postOversizedBody(
+      serverHandle.port,
+      {
+        "Content-Type": "application/json",
+        "Content-Length": String(Buffer.byteLength(hugeBody, "utf8")),
+      },
+      hugeBody,
+    );
+    expect(fixed.status).toBe(413);
+    expect(fixed.connection).toBe("close");
+    expect(fixed.socketClosed).toBe(true);
+    const fixedJson = JSON.parse(fixed.body) as { ok: boolean; error: string };
+    expect(fixedJson.ok).toBe(false);
+    expect(fixedJson.error).toContain("exceeds maximum allowed size");
+
+    // Chunked streaming body over 1 MiB is rejected while reading chunks.
+    const chunked = await postOversizedBody(
+      serverHandle.port,
+      {
+        "Content-Type": "application/json",
+        "Transfer-Encoding": "chunked",
+      },
+      hugeBody,
+      16_384,
+    );
+    expect(chunked.status).toBe(413);
+    expect(chunked.connection).toBe("close");
+    expect(chunked.socketClosed).toBe(true);
+    const chunkedJson = JSON.parse(chunked.body) as { ok: boolean; error: string };
+    expect(chunkedJson.ok).toBe(false);
+    expect(chunkedJson.error).toContain("exceeds maximum allowed size");
+
+    // Disk state is untouched and the server remains healthy afterward.
+    expect(await readFile(sceneFile, "utf8")).toBe(diskBefore);
+    const health = await rawHttpGet(serverHandle.port, "/api/health", {});
+    expect(health.status).toBe(200);
+    const scene = await rawHttpGet(serverHandle.port, "/api/scene", {});
+    expect(scene.status).toBe(200);
+  }, 5000);
+
   it("applies POST /api/ops, enforces 409 conflict, 400 invalid op, 413 oversized body, and broadcasts over /ws", async () => {
     serverHandle = await startServeServer({
       filePath: sceneFile,
@@ -312,6 +464,213 @@ describe("mc-anim serve HTTP/WS server and Live Reload", () => {
       expect(update.revision).not.toBe(hello.revision);
       expect(update.scene?.world.storage.blocks.length).toBe(1);
       expect(latencyMs).toBeLessThan(1000);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("rejects non-local Host, cross-origin requests, non-JSON POSTs, and cross-origin WS upgrades", async () => {
+    serverHandle = await startServeServer({
+      filePath: sceneFile,
+      host: "127.0.0.1",
+      port: 0,
+      uiDistDir,
+    });
+
+    // DNS-rebinding style Host header is rejected.
+    const rebindingHost = await rawHttpGet(serverHandle.port, "/api/health", {
+      Host: "evil.example",
+    });
+    expect(rebindingHost.status).toBe(403);
+
+    // Host port must match the bound server port.
+    const wrongPortHost = await rawHttpGet(serverHandle.port, "/api/health", {
+      Host: `127.0.0.1:${serverHandle.port + 1}`,
+    });
+    expect(wrongPortHost.status).toBe(403);
+
+    // Same-origin browser Origin is accepted.
+    const sameOrigin = await fetch(`${serverHandle.url}/api/health`, {
+      headers: { Origin: serverHandle.url },
+    });
+    expect(sameOrigin.status).toBe(200);
+
+    // Cross-origin Origin is rejected for API and static requests.
+    const crossOriginApi = await fetch(`${serverHandle.url}/api/scene`, {
+      headers: { Origin: "http://evil.example" },
+    });
+    expect(crossOriginApi.status).toBe(403);
+    const crossOriginStatic = await fetch(`${serverHandle.url}/`, {
+      headers: { Origin: "http://evil.example" },
+    });
+    expect(crossOriginStatic.status).toBe(403);
+
+    // Simple-request text/plain POST cannot mutate the scene.
+    const before = await readFile(sceneFile, "utf8");
+    const plainRes = await fetch(`${serverHandle.url}/api/ops`, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" },
+      body: JSON.stringify({
+        baseRevision: serverHandle.revision,
+        op: { type: "block.remove", pos: [0, 0, 0] },
+      }),
+    });
+    expect(plainRes.status).toBe(415);
+    expect(await readFile(sceneFile, "utf8")).toBe(before);
+
+    // WebSocket upgrade with a cross-origin Origin is destroyed.
+    const wsUrl = serverHandle.url.replace("http://", "ws://") + "/ws";
+    const wsOpened = await new Promise<boolean>((resolvePromise) => {
+      const ws = new WebSocket(wsUrl, { origin: "http://evil.example" });
+      let settled = false;
+      const finish = (opened: boolean): void => {
+        if (settled) return;
+        settled = true;
+        resolvePromise(opened);
+      };
+      ws.once("open", () => {
+        ws.close();
+        finish(true);
+      });
+      ws.once("error", () => finish(false));
+      ws.once("close", () => finish(false));
+    });
+    expect(wsOpened).toBe(false);
+
+    // Same-origin Origin over WebSocket is accepted and receives hello.
+    const goodWs = await new Promise<boolean>((resolvePromise) => {
+      const ws = new WebSocket(wsUrl, { origin: serverHandle.url });
+      let settled = false;
+      const finish = (ok: boolean): void => {
+        if (settled) return;
+        settled = true;
+        if (ok) ws.close();
+        resolvePromise(ok);
+      };
+      ws.once("message", (data) => {
+        const msg = JSON.parse(data.toString("utf8")) as { type?: string };
+        finish(msg.type === "hello");
+      });
+      ws.once("error", () => finish(false));
+    });
+    expect(goodWs).toBe(true);
+  });
+
+  it("reloads an external revert to a previously API-written revision", async () => {
+    serverHandle = await startServeServer({
+      filePath: sceneFile,
+      host: "127.0.0.1",
+      port: 0,
+      uiDistDir,
+      watchDebounceMs: 40,
+    });
+
+    const wsUrl = serverHandle.url.replace("http://", "ws://") + "/ws";
+    const client = await connectWs(wsUrl);
+    try {
+      const hello = await client.nextMessage();
+      expect(hello.type).toBe("hello");
+
+      const postOp = async (
+        baseRevision: string,
+        op: Operation,
+      ): Promise<{ ok: boolean; revision: string; scene: Scene }> => {
+        const res = await fetch(`${serverHandle!.url}/api/ops`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ baseRevision, op }),
+        });
+        expect(res.status).toBe(200);
+        return (await res.json()) as { ok: boolean; revision: string; scene: Scene };
+      };
+
+      const first = await postOp(hello.revision!, {
+        type: "block.set",
+        pos: [0, 0, 0],
+        blockId: "minecraft:stone",
+      });
+      const firstBroadcast = await client.nextMessage();
+      expect(firstBroadcast.type).toBe("scene");
+      expect(firstBroadcast.source).toBe("api");
+      expect(firstBroadcast.revision).toBe(first.revision);
+
+      const second = await postOp(first.revision, {
+        type: "block.set",
+        pos: [1, 0, 0],
+        blockId: "minecraft:stone",
+      });
+      const secondBroadcast = await client.nextMessage();
+      expect(secondBroadcast.type).toBe("scene");
+      expect(secondBroadcast.revision).toBe(second.revision);
+
+      // External writer restores the exact bytes of the earlier API revision.
+      await writeSceneFileAtomic(sceneFile, first.scene);
+      const reverted = await client.nextMessage(2000);
+      expect(reverted.type).toBe("scene");
+      expect(reverted.source).toBe("external");
+      expect(reverted.revision).toBe(first.revision);
+      expect(reverted.scene).toEqual(first.scene);
+
+      const sceneRes = await fetch(`${serverHandle.url}/api/scene`);
+      expect(sceneRes.status).toBe(200);
+      const current = (await sceneRes.json()) as { revision: string; scene: Scene };
+      expect(current.revision).toBe(first.revision);
+      expect(current.scene.world.storage.blocks.length).toBe(1);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("refuses to overwrite an external disk write the debounced watcher has not processed yet", async () => {
+    serverHandle = await startServeServer({
+      filePath: sceneFile,
+      host: "127.0.0.1",
+      port: 0,
+      uiDistDir,
+      watchDebounceMs: 10_000,
+    });
+
+    const wsUrl = serverHandle.url.replace("http://", "ws://") + "/ws";
+    const client = await connectWs(wsUrl);
+    try {
+      const hello = await client.nextMessage();
+      expect(hello.type).toBe("hello");
+      const externalApplied = applyOp(hello.scene!, {
+        type: "block.set",
+        pos: [6, 0, 6],
+        blockId: "minecraft:gold_block",
+      });
+      expect(externalApplied.ok).toBe(true);
+      if (!externalApplied.ok) return;
+
+      // External writer updates disk; debounce is 10s, so the watcher cannot have run.
+      await writeSceneFileAtomic(sceneFile, externalApplied.scene);
+
+      const res = await fetch(`${serverHandle.url}/api/ops`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          baseRevision: hello.revision,
+          op: { type: "block.set", pos: [2, 0, 2], blockId: "minecraft:dirt" },
+        }),
+      });
+      expect(res.status).toBe(409);
+      const conflict = (await res.json()) as { revision: string; scene: Scene };
+      expect(conflict.revision).not.toBe(hello.revision);
+      expect(conflict.scene).toEqual(externalApplied.scene);
+
+      // External scene was adopted and the attempted op was not written to disk.
+      const currentRes = await fetch(`${serverHandle.url}/api/scene`);
+      const current = (await currentRes.json()) as { revision: string; scene: Scene };
+      expect(current.revision).toBe(conflict.revision);
+      expect(current.scene).toEqual(externalApplied.scene);
+      const disk = JSON.parse(await readFile(sceneFile, "utf8")) as Scene;
+      expect(disk).toEqual(externalApplied.scene);
+
+      const externalMsg = await client.nextMessage(2000);
+      expect(externalMsg.type).toBe("scene");
+      expect(externalMsg.source).toBe("external");
+      expect(externalMsg.revision).toBe(conflict.revision);
     } finally {
       await client.close();
     }

@@ -2,7 +2,7 @@
 // Pure, non-WebGL block color lookup and instancing buffer builders.
 // Safe to import and test in Node.js (Vitest) without WebGL or DOM APIs.
 
-import type { Scene } from "@minecraft-animation-engine/core";
+import { getPaletteEntryKey, type Scene } from "@minecraft-animation-engine/core";
 import type { BlockInstanceEntry } from "./picking.js";
 
 /**
@@ -127,18 +127,58 @@ function hslToRgbHex(h: number, s: number, l: number): number {
   return (ri << 16) | (gi << 8) | bi;
 }
 
-export function getBlockColorHex(blockId: string): number {
-  const normalized = normalizeBlockId(blockId);
-  const known = KNOWN_BLOCK_COLORS[normalized];
-  if (known !== undefined) {
-    return known;
-  }
-
-  const hash = fnv1a32(normalized);
+function colorHexFromHash(hash: number): number {
   const hue = (hash % 360) / 360;
   const saturation = 0.45 + (((hash >>> 8) & 0xff) / 255) * 0.25;
   const lightness = 0.38 + (((hash >>> 16) & 0xff) / 255) * 0.24;
   return hslToRgbHex(hue, saturation, lightness);
+}
+
+function hasNonEmptyProps(props?: Readonly<Record<string, string>>): boolean {
+  return props !== undefined && Object.keys(props).length > 0;
+}
+
+export function getBlockColorHex(
+  blockId: string,
+  props?: Readonly<Record<string, string>>,
+): number {
+  const normalized = normalizeBlockId(blockId);
+  if (!hasNonEmptyProps(props)) {
+    const known = KNOWN_BLOCK_COLORS[normalized];
+    if (known !== undefined) {
+      return known;
+    }
+    return colorHexFromHash(fnv1a32(normalized));
+  }
+
+  const key = getPaletteEntryKey(normalized, props as Record<string, string>);
+  const baseHex = KNOWN_BLOCK_COLORS[normalized] ?? colorHexFromHash(fnv1a32(normalized));
+  let hex = colorHexFromHash(fnv1a32(key));
+  if (hex === baseHex) {
+    hex = colorHexFromHash(fnv1a32(`${key}#props`));
+  }
+  return hex;
+}
+
+/**
+ * Deterministic multiplicative tint for textured blocks that carry non-empty props.
+ * Returns [1, 1, 1] (no tint) when props are absent or empty; channels are clamped to [0, 1].
+ */
+export function getBlockTextureTint(
+  blockId: string,
+  props?: Readonly<Record<string, string>>,
+): [number, number, number] {
+  if (!hasNonEmptyProps(props)) {
+    return [1, 1, 1];
+  }
+  const normalized = normalizeBlockId(blockId);
+  const key = getPaletteEntryKey(normalized, props as Record<string, string>);
+  const hash = fnv1a32(key);
+  const channel = (shift: number): number => {
+    const value = 0.55 + (((hash >>> shift) & 0xff) / 255) * 0.4;
+    return Math.min(1, Math.max(0, Math.round(value * 1000) / 1000));
+  };
+  return [channel(0), channel(8), channel(16)];
 }
 
 /**
@@ -152,7 +192,8 @@ export function buildBlockInstanceData(scene: Scene): BlockInstanceData {
   const paletteColors = new Uint32Array(palette.length);
   for (let i = 0; i < palette.length; i++) {
     const entry = palette[i];
-    paletteColors[i] = entry !== undefined ? getBlockColorHex(entry.id) : 0x808080;
+    paletteColors[i] =
+      entry !== undefined ? getBlockColorHex(entry.id, entry.props) : 0x808080;
   }
 
   let validCount = 0;
@@ -208,7 +249,14 @@ export function buildBlockInstanceData(scene: Scene): BlockInstanceData {
     colors[cOffset + 1] = ((hex >> 8) & 0xff) / 255;
     colors[cOffset + 2] = (hex & 0xff) / 255;
 
-    entries[outIdx] = { pos: [x, y, z], blockId: paletteEntry.id };
+    const entryProps = paletteEntry.props;
+    entries[outIdx] = {
+      pos: [x, y, z],
+      blockId: paletteEntry.id,
+      ...(entryProps !== undefined && Object.keys(entryProps).length > 0
+        ? { props: { ...entryProps } }
+        : {}),
+    };
     outIdx++;
   }
 

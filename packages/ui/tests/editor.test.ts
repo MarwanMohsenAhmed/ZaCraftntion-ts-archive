@@ -7,9 +7,13 @@ import { describe, expect, it } from "vitest";
 import {
   applyOp,
   createDefaultScene,
+  evaluateScene,
   type Operation,
   type Scene,
+  type Vec3,
 } from "@minecraft-animation-engine/core";
+import { getEvaluatedValueForTarget } from "../src/editor/evaluatedTargets.js";
+import { createRevisionGate } from "../src/editor/revisionGate.js";
 import {
   buildKfSetOp,
   buildMoveKeyframeOp,
@@ -513,6 +517,63 @@ describe("Phase 5 regression tests: selection reconciliation, stale queue cancel
     expect(reconcileSelection(removed, { kind: "camera" })).toEqual({ kind: "camera" });
   });
 
+  it("reconciles block selection when props are added, changed, or removed", () => {
+    const base = createDefaultScene();
+    const selNoProps = {
+      kind: "block" as const,
+      pos: [2, 0, 3] as [number, number, number],
+      blockId: "minecraft:oak_stairs",
+    };
+    const selWithProps = {
+      kind: "block" as const,
+      pos: [2, 0, 3] as [number, number, number],
+      blockId: "minecraft:oak_stairs",
+      props: { facing: "east", half: "bottom" },
+    };
+
+    // Props added externally -> selection gains props
+    const withProps = mustApply(base, {
+      type: "block.set",
+      pos: [2, 0, 3],
+      blockId: "minecraft:oak_stairs",
+      props: { facing: "east", half: "bottom" },
+    });
+    expect(reconcileSelection(withProps, selNoProps)).toEqual({
+      kind: "block",
+      pos: [2, 0, 3],
+      blockId: "minecraft:oak_stairs",
+      props: { facing: "east", half: "bottom" },
+    });
+
+    // Props changed externally -> selection updates to new props
+    const changedProps = mustApply(withProps, {
+      type: "block.set",
+      pos: [2, 0, 3],
+      blockId: "minecraft:oak_stairs",
+      props: { facing: "west", half: "bottom" },
+    });
+    expect(reconcileSelection(changedProps, selWithProps)).toEqual({
+      kind: "block",
+      pos: [2, 0, 3],
+      blockId: "minecraft:oak_stairs",
+      props: { facing: "west", half: "bottom" },
+    });
+
+    // Props removed externally -> selection no longer carries stale props
+    const withoutProps = mustApply(changedProps, {
+      type: "block.set",
+      pos: [2, 0, 3],
+      blockId: "minecraft:oak_stairs",
+    });
+    const reconciled = reconcileSelection(withoutProps, selWithProps);
+    expect(reconciled).toEqual({
+      kind: "block",
+      pos: [2, 0, 3],
+      blockId: "minecraft:oak_stairs",
+    });
+    expect(reconciled !== null && reconciled.kind === "block" && reconciled.props).toBeUndefined();
+  });
+
   it("cancels queued ops when an external edit or 409 arrives instead of silently overwriting", async () => {
     const server = makeMockServer(createDefaultScene());
     const client = new EditorOperationClient({ fetchFn: server.fetchFn });
@@ -582,5 +643,102 @@ describe("Phase 5 regression tests: selection reconciliation, stale queue cancel
     expect(outcome.ok).toBe(true);
     expect(client.history.getState().canUndo).toBe(true);
     expect(client.history.getState().invalidated).toBe(false);
+  });
+
+  it("invalidates stale undo history on reconnect hello with a new revision, but keeps same/own revisions", async () => {
+    const server = makeMockServer(createDefaultScene());
+    const client = new EditorOperationClient({ fetchFn: server.fetchFn });
+    client.syncFromServer(server.getScene(), server.getRevision(), "hello");
+
+    const first = await client.enqueueOp("Place stone", {
+      type: "block.set",
+      pos: [1, 0, 0],
+      blockId: "minecraft:stone",
+    });
+    expect(first.ok).toBe(true);
+    expect(client.history.getState().canUndo).toBe(true);
+
+    // Reconnect hello with the same revision keeps history untouched.
+    client.syncFromServer(client.currentScene!, client.currentRevision!, "hello");
+    expect(client.history.getState().canUndo).toBe(true);
+    expect(client.history.getState().invalidated).toBe(false);
+
+    // External edit while disconnected -> reconnect hello reports a new revision.
+    const external = server.applyExternal({
+      type: "block.set",
+      pos: [9, 0, 9],
+      blockId: "minecraft:emerald_block",
+    });
+    const queued = client.enqueueOp("Queued before reconnect hello", {
+      type: "block.set",
+      pos: [2, 0, 0],
+      blockId: "minecraft:dirt",
+    });
+    client.syncFromServer(external.scene, external.revision, "hello");
+
+    expect(client.history.getState().canUndo).toBe(false);
+    expect(client.history.getState().invalidated).toBe(true);
+    const queuedOutcome = await queued;
+    expect(queuedOutcome.ok).toBe(false);
+    if (!queuedOutcome.ok) expect(queuedOutcome.kind).toBe("conflict");
+
+    // An HTTP edit made while WS was down produces an own revision; hello keeps history.
+    const own = await client.enqueueOp("Place glass after reconnect", {
+      type: "block.set",
+      pos: [3, 0, 0],
+      blockId: "minecraft:glass",
+    });
+    expect(own.ok).toBe(true);
+    client.syncFromServer(client.currentScene!, client.currentRevision!, "hello");
+    expect(client.history.getState().canUndo).toBe(true);
+    expect(client.history.getState().invalidated).toBe(false);
+  });
+});
+
+describe("Evaluated target values in keyframe space", () => {
+  it("returns steve.root.pos as a pivot-relative offset so writing it back does not drift", () => {
+    const base = createDefaultScene();
+    expect(getEvaluatedValueForTarget(base, "steve.root.pos", 0)).toEqual([0, 0, 0]);
+
+    const moved = mustApply(base, buildKfSetOp("steve.root.pos", 0, [1.5, 0.25, -2], "linear"));
+    const displayed = getEvaluatedValueForTarget(moved, "steve.root.pos", 0);
+    expect(displayed).toEqual([1.5, 0.25, -2]);
+
+    const writtenBack = mustApply(
+      moved,
+      buildKfSetOp("steve.root.pos", 0, displayed as Vec3, "linear"),
+    );
+    const displayedAgain = getEvaluatedValueForTarget(writtenBack, "steve.root.pos", 0);
+    expect(displayedAgain).toEqual([1.5, 0.25, -2]);
+    // The evaluated rig root still includes the canonical [0, 0.75, 0] pivot.
+    expect(evaluateScene(writtenBack, 0).rig.root.localPosition).toEqual([1.5, 1.0, -2]);
+  });
+
+  it("interpolates root offsets at fractional frames and preserves camera defaults", () => {
+    const base = createDefaultScene({ durationFrames: 100 });
+    const animated = mustApply(base, {
+      type: "batch",
+      ops: [
+        { type: "kf.set", targetPath: "steve.root.pos", frame: 0, value: [0, 0, 0], easing: "linear" },
+        { type: "kf.set", targetPath: "steve.root.pos", frame: 10, value: [2, 1, 0], easing: "linear" },
+      ],
+    });
+
+    expect(getEvaluatedValueForTarget(animated, "steve.root.pos", 5)).toEqual([1, 0.5, 0]);
+    expect(getEvaluatedValueForTarget(base, "camera.pos", 0)).toEqual([...base.camera.pos]);
+    expect(getEvaluatedValueForTarget(base, "camera.target", 0)).toEqual([...base.camera.target]);
+    expect(getEvaluatedValueForTarget(base, "camera.fov", 0)).toBe(base.camera.fov);
+    expect(getEvaluatedValueForTarget(base, "steve.head.rot", 0)).toEqual([0, 0, 0]);
+  });
+});
+
+describe("Authoritative scene revision gate", () => {
+  it("applies each revision once and allows older revisions to apply again after a change", () => {
+    const gate = createRevisionGate();
+    expect(gate.shouldApply("revA")).toBe(true);
+    expect(gate.shouldApply("revA")).toBe(false);
+    expect(gate.shouldApply("revB")).toBe(true);
+    expect(gate.shouldApply("revB")).toBe(false);
+    expect(gate.shouldApply("revA")).toBe(true);
   });
 });

@@ -438,7 +438,13 @@ body {
 
 .custom-block-form {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
+}
+
+#custom-block-props-input {
+  flex-basis: 100%;
+  order: 2;
 }
 
 .custom-block-form input {
@@ -644,6 +650,41 @@ body {
   align-items: center;
   gap: 7px;
   min-width: 0;
+}
+
+.audio-track-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.025);
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.audio-track-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 220px;
+  flex-shrink: 0;
+}
+
+.audio-waveform {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 560px;
+  width: 480px;
+  height: 30px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(0, 0, 0, 0.25);
+  display: block;
 }
 
 .control-btn {

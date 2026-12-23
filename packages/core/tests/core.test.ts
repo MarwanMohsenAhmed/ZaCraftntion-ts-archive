@@ -5,9 +5,11 @@ import {
   STEVE_V1_RIG,
   applyEasing,
   applyOp,
+  cloneScene,
   computeCameraMatrices,
   createDefaultScene,
   evaluateScene,
+  evaluateValidatedScene,
   mat4FromEulerYXZ,
   mat4Identity,
   mat4Multiply,
@@ -571,6 +573,46 @@ describe("4. Evaluator clamping, fallback, fractional frames & determinism", () 
     expect(() => evaluateScene(scene, Number.NaN)).toThrow();
     expect(() => evaluateScene(scene, Number.POSITIVE_INFINITY)).toThrow();
   });
+
+  it("evaluateValidatedScene matches evaluateScene on validated scenes and still checks frames", () => {
+    let scene = createDefaultScene({ durationFrames: 48 });
+    scene = mustApply(scene, {
+      type: "kf.set",
+      targetPath: "steve.root.pos",
+      frame: 0,
+      value: [0, 0, 0],
+      easing: "linear",
+    });
+    scene = mustApply(scene, {
+      type: "kf.set",
+      targetPath: "steve.root.pos",
+      frame: 48,
+      value: [4, 0, 2],
+      easing: "easeInOut",
+    });
+    scene = mustApply(scene, {
+      type: "kf.set",
+      targetPath: "steve.head.rot",
+      frame: 0,
+      value: [0, 0, 0],
+      easing: "linear",
+    });
+    scene = mustApply(scene, {
+      type: "kf.set",
+      targetPath: "steve.head.rot",
+      frame: 12,
+      value: [15, 90, 0],
+      easing: "linear",
+    });
+
+    for (const frame of [0, 1.5, 12, 47.99]) {
+      expect(evaluateValidatedScene(scene, frame)).toEqual(evaluateScene(scene, frame));
+    }
+    expect(() => evaluateValidatedScene(scene, Number.NaN)).toThrow(/Invalid evaluation frame/);
+    expect(() =>
+      evaluateValidatedScene(scene, Number.POSITIVE_INFINITY),
+    ).toThrow(/Invalid evaluation frame/);
+  });
 });
 
 describe("5. Math utilities & Steve v1 rig hierarchy", () => {
@@ -879,5 +921,131 @@ describe("7. Adversarial validator tests", () => {
       keyframes: [{ frame: 0, value: [Number.NaN, 0, 0], easing: "linear" }],
     });
     assertInvalid(nanKf, "NaN keyframe value");
+  });
+});
+
+describe("8. Safe integers & originOffset metadata contract", () => {
+  const UNSAFE_VALUES = [1e20, 9_007_199_254_740_992, 1e300];
+
+  it("validateScene rejects unsafe integer block coordinates", () => {
+    for (const bad of UNSAFE_VALUES) {
+      const scene = cloneJson(createDefaultScene());
+      scene.world.palette.push({ id: "minecraft:stone" });
+      scene.world.storage.blocks.push([bad, 0, 0, 1]);
+      assertInvalid(scene, `block coordinate ${bad}`);
+    }
+  });
+
+  it("validateScene rejects unsafe integer keyframe frames", () => {
+    for (const bad of UNSAFE_VALUES) {
+      const scene = cloneJson(createDefaultScene({ durationFrames: Number.MAX_SAFE_INTEGER }));
+      scene.tracks.push({
+        targetPath: "camera.fov",
+        valueType: "number",
+        keyframes: [{ frame: bad, value: 50, easing: "linear" }],
+      });
+      assertInvalid(scene, `keyframe frame ${bad}`);
+    }
+  });
+
+  it("validateScene rejects unsafe integer originOffset, fps, durationFrames and paletteIndex", () => {
+    for (const bad of UNSAFE_VALUES) {
+      const offset = cloneJson(createDefaultScene());
+      offset.world.meta.originOffset = [5, -3, bad];
+      assertInvalid(offset, `originOffset ${bad}`);
+
+      const fps = cloneJson(createDefaultScene());
+      fps.meta.fps = bad;
+      assertInvalid(fps, `fps ${bad}`);
+
+      const duration = cloneJson(createDefaultScene());
+      duration.meta.durationFrames = bad;
+      assertInvalid(duration, `durationFrames ${bad}`);
+
+      const paletteIndex = cloneJson(createDefaultScene());
+      paletteIndex.world.palette.push({ id: "minecraft:stone" });
+      paletteIndex.world.storage.blocks.push([0, 0, 0, bad]);
+      assertInvalid(paletteIndex, `paletteIndex ${bad}`);
+    }
+  });
+
+  it("validateScene accepts Number.MAX_SAFE_INTEGER where semantically valid", () => {
+    const scene = cloneJson(createDefaultScene({ durationFrames: Number.MAX_SAFE_INTEGER }));
+    scene.meta.fps = Number.MAX_SAFE_INTEGER;
+    scene.world.meta.originOffset = [
+      Number.MAX_SAFE_INTEGER,
+      -Number.MAX_SAFE_INTEGER,
+      0,
+    ];
+    scene.world.palette.push({ id: "minecraft:stone" });
+    scene.world.storage.blocks.push([
+      Number.MAX_SAFE_INTEGER,
+      -Number.MAX_SAFE_INTEGER,
+      0,
+      1,
+    ]);
+    scene.tracks.push({
+      targetPath: "camera.fov",
+      valueType: "number",
+      keyframes: [{ frame: Number.MAX_SAFE_INTEGER, value: 50, easing: "linear" }],
+    });
+    assertValid(scene);
+  });
+
+  it("applyOp rejects unsafe integer operation inputs without throwing", () => {
+    const scene = createDefaultScene();
+    const unsafeOps: Operation[] = [
+      { type: "meta.set", fps: 1e20 },
+      { type: "meta.set", durationFrames: 9_007_199_254_740_992 },
+      { type: "block.set", pos: [1e20, 0, 0], blockId: "minecraft:stone" },
+      { type: "block.remove", pos: [0, 9_007_199_254_740_992, 0] },
+      {
+        type: "block.fill",
+        from: [1e300, 0, 0],
+        to: [1, 1, 1],
+        blockId: "minecraft:stone",
+      },
+      { type: "kf.set", targetPath: "camera.fov", frame: 9_007_199_254_740_992, value: 50 },
+      { type: "kf.remove", targetPath: "camera.fov", frame: 1e20 },
+    ];
+    for (const op of unsafeOps) {
+      const res = applyOp(scene, op);
+      expect(res.ok, `Expected op to be rejected: ${JSON.stringify(op)}`).toBe(false);
+      if (!res.ok) {
+        expect(res.error.length).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it("block.fill rejects huge safe-integer bounds via volume check", () => {
+    const res = applyOp(createDefaultScene(), {
+      type: "block.fill",
+      from: [-Number.MAX_SAFE_INTEGER, -Number.MAX_SAFE_INTEGER, -Number.MAX_SAFE_INTEGER],
+      to: [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER],
+      blockId: "minecraft:stone",
+    });
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.error).toContain("MAX_FILL_BLOCKS");
+    }
+  });
+
+  it("preserves nonzero originOffset through validateScene, applyOp and cloneScene without changing evaluation", () => {
+    const withOffset = createDefaultScene({ originOffset: [5, -3, 2] });
+    const zeroOffset = createDefaultScene({ fps: 60, originOffset: [0, 0, 0] });
+    assertValid(withOffset);
+
+    const applied = mustApply(withOffset, { type: "meta.set", fps: 60 });
+    expect(applied.world.meta.originOffset).toEqual([5, -3, 2]);
+
+    const cloned = cloneScene(applied);
+    expect(cloned.world.meta.originOffset).toEqual([5, -3, 2]);
+    assertValid(cloned);
+
+    for (const frame of [0, 10, 10.5, 299]) {
+      expect(evaluateScene(cloned, frame)).toEqual(evaluateScene(zeroOffset, frame));
+    }
+    // original scene remains untouched by operations/cloning
+    expect(withOffset.world.meta.originOffset).toEqual([5, -3, 2]);
   });
 });

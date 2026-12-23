@@ -172,9 +172,10 @@ export class EditorOperationClient {
   /**
    * Synchronizes authoritative scene/revision from WebSocket or initial load.
    * Preserves undo/redo history when the revision is recognized as self-originated
-   * (either via `ownRevisions` or matching `eventClientId`) or during initial `"hello"`;
-   * invalidates history and bumps `syncEpoch` on genuine external edits so queued ops
-   * cannot silently overwrite them.
+   * (either via `ownRevisions` or matching `eventClientId`);
+   * invalidates history and bumps `syncEpoch` on genuine external edits — including a
+   * reconnect `"hello"` that reports a different revision than the client last saw —
+   * so queued ops and stale undo entries cannot silently overwrite them.
    */
   syncFromServer(
     scene: Scene,
@@ -190,10 +191,20 @@ export class EditorOperationClient {
       this.ownRevisions.add(revision);
     }
 
+    const previousRevision = this.currentRevision;
     this.currentScene = scene;
     this.currentRevision = revision;
 
-    if (source === "external" || (source === "api" && !isOwn)) {
+    const isReconnectWithNewRevision =
+      source === "hello" &&
+      previousRevision !== null &&
+      previousRevision !== revision;
+
+    if (
+      source === "external" ||
+      (source === "api" && !isOwn) ||
+      (isReconnectWithNewRevision && !isOwn)
+    ) {
       this.syncEpoch += 1;
       this.history.invalidateExternal(EXTERNAL_CHANGE_REASON);
     }

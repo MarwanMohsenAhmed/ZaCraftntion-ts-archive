@@ -11,6 +11,7 @@ import type {
 
 export const DEFAULT_FPS = 30;
 export const DEFAULT_DURATION_FRAMES = 300;
+/** Reserved v1 metadata; no runtime transform semantics (see WorldMeta.originOffset). */
 export const DEFAULT_ORIGIN_OFFSET: Vec3 = [0, 0, 0];
 export const DEFAULT_CAMERA_POS: Vec3 = [3, 2.5, 4];
 export const DEFAULT_CAMERA_TARGET: Vec3 = [0, 1, 0];

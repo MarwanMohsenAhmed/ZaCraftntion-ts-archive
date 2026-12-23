@@ -91,6 +91,12 @@ export interface SceneMeta {
 
 export interface WorldMeta {
   source: "manual";
+  /**
+   * Reserved/frozen schema v1 metadata (persisted for round-trip compatibility).
+   * In v1 it has no runtime transform semantics: evaluators and operations must
+   * not apply it as a coordinate offset. Values are still validated as a safe
+   * integer Vec3.
+   */
   originOffset: Vec3;
 }
 

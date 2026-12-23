@@ -3,8 +3,10 @@ import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promis
 import { basename, dirname, join, resolve } from "node:path";
 import {
   validateScene,
+  validateSceneV2,
   type NonBatchOperation,
   type Scene,
+  type SceneV2,
   type ValidationIssue,
 } from "@minecraft-animation-engine/core";
 
@@ -69,7 +71,7 @@ export function formatValidationIssue(issue: ValidationIssue): string {
   return `${pathPrefix}${issue.message}`;
 }
 
-export function formatSceneJson(scene: Scene): string {
+export function formatSceneJson(scene: Scene | SceneV2): string {
   return `${JSON.stringify(scene, null, 2)}\n`;
 }
 
@@ -105,6 +107,12 @@ export async function readJsonFile(filePath: string): Promise<unknown> {
 
 export async function readSceneFile(filePath: string): Promise<Scene> {
   const parsed = await readJsonFile(filePath);
+  if (isPlainRecord(parsed) && parsed["schemaVersion"] === 2) {
+    throw new CliError(
+      `Scene is schemaVersion 2; this command supports v1 only (use entity/scene upgrade-v2/validate/eval).`,
+      { code: "UNSUPPORTED_SCHEMA_VERSION" }
+    );
+  }
   const validation = validateScene(parsed);
 
   if (!validation.valid) {
@@ -118,6 +126,46 @@ export async function readSceneFile(filePath: string): Promise<Scene> {
   }
 
   return parsed as Scene;
+}
+
+export type AnySceneFileResult =
+  | { version: 1; raw: unknown; scene: Scene }
+  | { version: 2; raw: unknown; scene: SceneV2 };
+
+/**
+ * Reads a scene JSON file and validates it against the schemaVersion declared
+ * by the file (1 or 2). Returns the detected version alongside the raw parsed
+ * JSON and the validated scene.
+ */
+export async function readAnySceneFile(
+  filePath: string
+): Promise<AnySceneFileResult> {
+  const parsed = await readJsonFile(filePath);
+  if (isPlainRecord(parsed) && parsed["schemaVersion"] === 2) {
+    const validation = validateSceneV2(parsed);
+    if (!validation.valid) {
+      throw new CliError(
+        `Invalid scene file "${filePath}" (${validation.issues.length} issue${validation.issues.length === 1 ? "" : "s"}).`,
+        {
+          code: "INVALID_SCENE",
+          details: validation.issues.map(formatValidationIssue),
+        }
+      );
+    }
+    return { version: 2, raw: parsed, scene: parsed as unknown as SceneV2 };
+  }
+
+  const validation = validateScene(parsed);
+  if (!validation.valid) {
+    throw new CliError(
+      `Invalid scene file "${filePath}" (${validation.issues.length} issue${validation.issues.length === 1 ? "" : "s"}).`,
+      {
+        code: "INVALID_SCENE",
+        details: validation.issues.map(formatValidationIssue),
+      }
+    );
+  }
+  return { version: 1, raw: parsed, scene: parsed as Scene };
 }
 
 /**
@@ -159,7 +207,7 @@ export async function readOpsFile(filePath: string): Promise<NonBatchOperation[]
  */
 export async function writeSceneFileAtomic(
   filePath: string,
-  scene: Scene,
+  scene: Scene | SceneV2,
   options: WriteSceneAtomicOptions = {}
 ): Promise<void> {
   const allowOverwrite = options.allowOverwrite ?? true;

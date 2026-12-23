@@ -1,6 +1,8 @@
 import {
+  bakePhysicsToKeyframes,
   EASING_MODES,
-  evaluateScene,
+  simulateFluids,
+  simulateRedstone,
   type EasingMode,
   type RigPartId,
   type Scene,
@@ -14,30 +16,77 @@ import {
   getTargetPathsForStevePart,
   isClickWithinThreshold,
   type AtmospherePreset,
+  type BiomePreset,
   type CameraMode,
+  type CapeMode,
   type CharacterSkinPreset,
   type EditorSelection,
   type FaceExpression,
   type HeldItemId,
+  type RenderQualityMode,
   type RendererStats,
+  type ResourcePackPreset,
+  RESOURCE_PACK_PRESET_LABELS,
+  RESOURCE_PACK_PRESET_LIST,
+  type WeatherMode,
 } from "@minecraft-animation-engine/renderer-three";
+import { getEvaluatedValueForTarget } from "./editor/evaluatedTargets.js";
 import {
   buildKfSetOp,
   buildMoveKeyframeOp,
   findKeyframeAt,
 } from "./editor/inverse.js";
+import { createRevisionGate } from "./editor/revisionGate.js";
+import {
+  muxWebm,
+  type WebmCodecId,
+  type WebmMuxFrame,
+} from "./editor/webmMuxer.js";
 import {
   reconcileSelectedKeyframe,
   reconcileSelection,
 } from "./editor/selection.js";
 import { EditorOperationClient } from "./editor/queue.js";
+import {
+  cloneBlockProps,
+  formatBlockPropsJson,
+  parseBlockPropsInput,
+} from "./editor/blockProps.js";
 import { validateBlockId, validateCameraInputs } from "./editor/validation.js";
+import {
+  customResourcePackValue,
+  DEFAULT_RESOURCE_PACK_VALUE,
+  formatResourcePackInfo,
+  getResourcePackOptions,
+} from "./editor/resourcePackModel.js";
+import {
+  clampControlValue,
+  formatCameraModeNote,
+  formatSteveModeNote,
+  formatVec3InputValue,
+} from "./editor/inspectorModel.js";
 import {
   buildMultiSegmentWalkOp,
   buildWalkAnimationOp,
   type WalkActionMode,
 } from "./editor/walkGenerator.js";
+import {
+  formatBakeSummary,
+  formatSimSummary,
+  parseSimulationTicks,
+  summarizeRedstoneEvents,
+} from "./editor/simulationModel.js";
 import { createTimelineView, type SelectedKeyframeRef } from "./timelineView.js";
+import {
+  buildCompanionOptions,
+  isMobCompanionValue,
+} from "./editor/uiModel.js";
+import {
+  computeWaveformPeaks,
+  formatAudioTime,
+  frameToAudioOffsetSeconds,
+} from "./editor/audioWaveform.js";
+import { createZipStore, type ZipStoreEntry } from "./editor/zipStore.js";
 
 type EditorTool = "select" | "place" | "remove";
 type ConnectionState = "connected" | "reconnecting" | "disconnected";
@@ -190,6 +239,7 @@ const activeBlockLabelEl = requireEl<HTMLSpanElement>("active-block-label");
 const blockPaletteGridEl = requireEl<HTMLDivElement>("block-palette-grid");
 const customBlockForm = requireEl<HTMLFormElement>("custom-block-form");
 const customBlockInput = requireEl<HTMLInputElement>("custom-block-input");
+const customBlockPropsInput = requireEl<HTMLInputElement>("custom-block-props-input");
 const customBlockErrorEl = requireEl<HTMLDivElement>("custom-block-error");
 const selectSteveRootBtn = requireEl<HTMLButtonElement>("select-steve-root-btn");
 const selectCameraBtn = requireEl<HTMLButtonElement>("select-camera-btn");
@@ -208,10 +258,16 @@ const tlZoomLabelEl = requireEl<HTMLSpanElement>("tl-zoom-label");
 const camEditorBtn = requireEl<HTMLButtonElement>("cam-editor-btn");
 const camSceneBtn = requireEl<HTMLButtonElement>("cam-scene-btn");
 const timelineContainerEl = requireEl<HTMLDivElement>("timeline-container");
+const audioUploadBtn = requireEl<HTMLButtonElement>("audio-upload-btn");
+const audioFileInput = requireEl<HTMLInputElement>("audio-file-input");
+const audioTrackLabelEl = requireEl<HTMLSpanElement>("audio-track-label");
+const audioWaveformCanvas = requireEl<HTMLCanvasElement>("audio-waveform");
+const audioClearBtn = requireEl<HTMLButtonElement>("audio-clear-btn");
 
 // App state
 let activeTool: EditorTool = "select";
 let activeBlockId = "minecraft:stone";
+let activeBlockProps: Readonly<Record<string, string>> | undefined = undefined;
 let selection: EditorSelection = { kind: "steve", partId: "root" };
 let activeTrack: TrackTargetPath = "steve.root.pos";
 let selectedKeyframe: SelectedKeyframeRef | null = null;
@@ -221,6 +277,24 @@ let currentFrame = 0;
 let isPlaying = false;
 let rafId: number | null = null;
 let lastTickMs: number | null = null;
+
+interface AudioTrackState {
+  context: AudioContext | null;
+  buffer: AudioBuffer | null;
+  source: AudioBufferSourceNode | null;
+  peaks: Float32Array | null;
+  fileName: string;
+  durationSeconds: number;
+}
+
+const audioState: AudioTrackState = {
+  context: null,
+  buffer: null,
+  source: null,
+  peaks: null,
+  fileName: "",
+  durationSeconds: 0,
+};
 
 let socket: WebSocket | null = null;
 let reconnectTimer: number | null = null;
@@ -429,23 +503,6 @@ const timelineView = createTimelineView(timelineContainerEl, {
   },
 });
 
-function getEvaluatedValueForTarget(scene: Scene, targetPath: TrackTargetPath, frame: number): Vec3 | number {
-  try {
-    const evaluated = evaluateScene(scene, frame);
-    if (targetPath === "camera.pos") return [...evaluated.camera.pos];
-    if (targetPath === "camera.target") return [...evaluated.camera.target];
-    if (targetPath === "camera.fov") return evaluated.camera.fov;
-    if (targetPath === "steve.root.pos") return [...evaluated.rig.root.localPosition];
-    const partId = targetPath.split(".")[1] as RigPartId;
-    return [...evaluated.rig[partId].localRotationDeg];
-  } catch {
-    if (targetPath === "camera.fov") return scene.camera.fov;
-    if (targetPath === "camera.pos") return [...scene.camera.pos];
-    if (targetPath === "camera.target") return [...scene.camera.target];
-    return [0, 0, 0];
-  }
-}
-
 function setTool(tool: EditorTool): void {
   activeTool = tool;
   toolSelectBtn.classList.toggle("is-active", tool === "select");
@@ -454,7 +511,7 @@ function setTool(tool: EditorTool): void {
   renderer.setHoverPreview({ hit: null, showGhost: false });
 
   if (tool === "place") {
-    viewportHintEl.textContent = `Place mode (${activeBlockId}): click face or ground · Alt+Click removes`;
+    viewportHintEl.textContent = `Place mode (${formatActiveBlockLabel()}): click face or ground · Alt+Click removes`;
   } else if (tool === "remove") {
     viewportHintEl.textContent = "Remove mode: click any block to remove · Orbit: drag";
   } else {
@@ -478,13 +535,23 @@ function setSelection(next: EditorSelection): void {
   refreshTimelineAndInspector();
 }
 
+function formatActiveBlockLabel(): string {
+  if (activeBlockProps === undefined) {
+    return activeBlockId;
+  }
+  return `${activeBlockId} ${formatBlockPropsJson(activeBlockProps)}`;
+}
+
 function renderBlockPalette(): void {
   blockPaletteGridEl.innerHTML = "";
-  activeBlockLabelEl.textContent = activeBlockId;
+  activeBlockLabelEl.textContent = formatActiveBlockLabel();
   for (const preset of PRESET_BLOCKS) {
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = preset.id === activeBlockId ? "palette-swatch is-active" : "palette-swatch";
+    btn.className =
+      preset.id === activeBlockId && activeBlockProps === undefined
+        ? "palette-swatch is-active"
+        : "palette-swatch";
     btn.title = preset.id;
 
     const chip = document.createElement("span");
@@ -498,12 +565,30 @@ function renderBlockPalette(): void {
     btn.appendChild(text);
     btn.addEventListener("click", () => {
       activeBlockId = preset.id;
+      activeBlockProps = undefined;
+      customBlockPropsInput.value = "";
       customBlockErrorEl.hidden = true;
       renderBlockPalette();
       if (activeTool === "place") setTool("place");
     });
     blockPaletteGridEl.appendChild(btn);
   }
+}
+
+interface Vec3CardState {
+  value: Vec3;
+  modeNote: string;
+  hasKeyframeHere: boolean;
+  currentEasing: EasingMode;
+}
+
+interface Vec3ControlCardHandle {
+  element: HTMLElement;
+  update(state: Vec3CardState): Vec3CardState;
+}
+
+function isActivelyEditing(el: Element): boolean {
+  return typeof document !== "undefined" && document.activeElement === el;
 }
 
 function createVec3ControlCard(options: {
@@ -519,7 +604,7 @@ function createVec3ControlCard(options: {
   onCommitValue: (nextVal: Vec3, easing: EasingMode) => void;
   onSetKeyframe: (val: Vec3, easing: EasingMode) => void;
   onDeleteKeyframe: () => void;
-}): HTMLElement {
+}): Vec3ControlCardHandle {
   const card = document.createElement("div");
   card.className = "inspector-card";
 
@@ -541,6 +626,7 @@ function createVec3ControlCard(options: {
 
   const draft: Vec3 = [options.value[0], options.value[1], options.value[2]];
   let localEasing: EasingMode = options.currentEasing;
+  const inputs: Array<{ slider: HTMLInputElement; num: HTMLInputElement; idx: number }> = [];
 
   const axes: readonly ["X", "Y", "Z"] = ["X", "Y", "Z"];
   axes.forEach((axis, idx) => {
@@ -556,13 +642,15 @@ function createVec3ControlCard(options: {
     slider.min = String(options.min);
     slider.max = String(options.max);
     slider.step = String(options.step);
-    slider.value = String(Math.max(options.min, Math.min(options.max, draft[idx] ?? 0)));
+    slider.value = String(
+      clampControlValue(draft[idx] ?? 0, options.min, options.max),
+    );
 
     const num = document.createElement("input");
     num.type = "number";
     num.className = "num-input";
     num.step = "any";
-    num.value = String(Number((draft[idx] ?? 0).toFixed(3)));
+    num.value = formatVec3InputValue(draft[idx] ?? 0);
 
     slider.addEventListener("input", () => {
       const n = Number(slider.value);
@@ -585,7 +673,7 @@ function createVec3ControlCard(options: {
       const n = Number(num.value);
       if (Number.isFinite(n)) {
         draft[idx] = n;
-        slider.value = String(Math.max(options.min, Math.min(options.max, n)));
+        slider.value = String(clampControlValue(n, options.min, options.max));
         options.onCommitValue([draft[0], draft[1], draft[2]], localEasing);
       }
     };
@@ -597,6 +685,7 @@ function createVec3ControlCard(options: {
       }
     });
 
+    inputs.push({ slider, num, idx });
     row.appendChild(lbl);
     row.appendChild(slider);
     row.appendChild(num);
@@ -641,11 +730,54 @@ function createVec3ControlCard(options: {
   actions.appendChild(delKfBtn);
   card.appendChild(actions);
 
-  return card;
+  const update = (state: Vec3CardState): Vec3CardState => {
+    note.textContent = state.modeNote;
+    for (const { slider, num, idx } of inputs) {
+      const raw = state.value[idx] ?? 0;
+      const sliderActive = isActivelyEditing(slider);
+      const numActive = isActivelyEditing(num);
+      if (!sliderActive) {
+        slider.value = String(clampControlValue(raw, options.min, options.max));
+      }
+      if (!numActive) {
+        num.value = formatVec3InputValue(raw);
+      }
+      if (!sliderActive && !numActive) {
+        draft[idx] = raw;
+      }
+    }
+    if (!isActivelyEditing(easingSelect)) {
+      localEasing = state.currentEasing;
+      easingSelect.value = localEasing;
+    }
+    setKfBtn.textContent = state.hasKeyframeHere ? "Update KF" : "Set KF";
+    delKfBtn.disabled = !state.hasKeyframeHere;
+    return state;
+  };
+
+  return { element: card, update };
+}
+
+function getCameraEvaluatedValues(
+  scene: Scene,
+  frame: number,
+): { pos: Vec3; target: Vec3; fov: number } {
+  return {
+    pos: getEvaluatedValueForTarget(scene, "camera.pos", frame) as Vec3,
+    target: getEvaluatedValueForTarget(scene, "camera.target", frame) as Vec3,
+    fov: getEvaluatedValueForTarget(scene, "camera.fov", frame) as number,
+  };
+}
+
+let inspectorFrameUpdater: (() => void) | null = null;
+
+function updateInspectorFrameValues(): void {
+  inspectorFrameUpdater?.();
 }
 
 function renderInspector(): void {
   const scene = opClient.currentScene;
+  inspectorFrameUpdater = null;
   inspectorBodyEl.innerHTML = "";
   if (!scene) {
     const p = document.createElement("p");
@@ -686,6 +818,12 @@ function renderInspector(): void {
     idNote.appendChild(idStrong);
     card.appendChild(titleRow);
     card.appendChild(idNote);
+    if (blockSel.props !== undefined && Object.keys(blockSel.props).length > 0) {
+      const propsNote = document.createElement("div");
+      propsNote.className = "mode-note";
+      propsNote.textContent = `Props: ${formatBlockPropsJson(blockSel.props)}`;
+      card.appendChild(propsNote);
+    }
     const delBtn = document.createElement("button");
     delBtn.type = "button";
     delBtn.className = "small-btn small-btn--danger";
@@ -705,16 +843,15 @@ function renderInspector(): void {
   if (selection.kind === "steve") {
     const partId = selection.partId;
     const paths = getTargetPathsForStevePart(partId);
+    const updaters: Array<() => void> = [];
     for (const targetPath of paths) {
       const isPos = targetPath.endsWith(".pos");
       const existingKf = findKeyframeAt(scene, targetPath, intFrame);
       const val = getEvaluatedValueForTarget(scene, targetPath, currentFrame) as Vec3;
-      const card = createVec3ControlCard({
-        title: isPos ? `Steve ${partId} Pos` : `Steve ${partId} Rot (deg)`,
+      const handle = createVec3ControlCard({
+        title: isPos ? `Steve ${partId} Pos (offset)` : `Steve ${partId} Rot (deg)`,
         targetPath: targetPath as Vec3TrackTargetPath,
-        modeNote: existingKf
-          ? `Editing keyframe @ frame ${intFrame} (${existingKf.easing})`
-          : `Commits kf.set @ frame ${intFrame} (schema stores Steve poses as tracks)`,
+        modeNote: formatSteveModeNote(intFrame, existingKf?.easing ?? null),
         value: val,
         min: isPos ? -10 : -180,
         max: isPos ? 10 : 180,
@@ -722,136 +859,192 @@ function renderInspector(): void {
         hasKeyframeHere: existingKf !== null,
         currentEasing: existingKf?.easing ?? selectedEasing,
         onCommitValue: (nextVal, easing) => {
+          const frame = Math.round(currentFrame);
           void opClient.enqueueOp(
-            `Set ${targetPath} @ f${intFrame}`,
-            buildKfSetOp(targetPath, intFrame, nextVal, easing),
+            `Set ${targetPath} @ f${frame}`,
+            buildKfSetOp(targetPath, frame, nextVal, easing),
           );
         },
         onSetKeyframe: (nextVal, easing) => {
+          const frame = Math.round(currentFrame);
           void opClient.enqueueOp(
-            `Set KF ${targetPath} @ f${intFrame}`,
-            buildKfSetOp(targetPath, intFrame, nextVal, easing),
+            `Set KF ${targetPath} @ f${frame}`,
+            buildKfSetOp(targetPath, frame, nextVal, easing),
           );
         },
         onDeleteKeyframe: () => {
-          void opClient.enqueueOp(`Delete KF ${targetPath} @ f${intFrame}`, {
+          const frame = Math.round(currentFrame);
+          void opClient.enqueueOp(`Delete KF ${targetPath} @ f${frame}`, {
             type: "kf.remove",
             targetPath,
-            frame: intFrame,
+            frame,
           });
         },
       });
-      inspectorBodyEl.appendChild(card);
+      inspectorBodyEl.appendChild(handle.element);
+      updaters.push(() => {
+        const currentScene = opClient.currentScene;
+        if (!currentScene) return;
+        const frame = Math.round(currentFrame);
+        const kf = findKeyframeAt(currentScene, targetPath, frame);
+        handle.update({
+          value: getEvaluatedValueForTarget(currentScene, targetPath, currentFrame) as Vec3,
+          modeNote: formatSteveModeNote(frame, kf?.easing ?? null),
+          hasKeyframeHere: kf !== null,
+          currentEasing: kf?.easing ?? selectedEasing,
+        });
+      });
     }
+    inspectorFrameUpdater = () => {
+      for (const update of updaters) update();
+    };
     return;
   }
 
   // Camera inspector
-  const camPos = getEvaluatedValueForTarget(scene, "camera.pos", currentFrame) as Vec3;
-  const camTarget = getEvaluatedValueForTarget(scene, "camera.target", currentFrame) as Vec3;
-  const camFov = getEvaluatedValueForTarget(scene, "camera.fov", currentFrame) as number;
-
-  const posTrack = scene.tracks.find((t) => t.targetPath === "camera.pos");
-  const targetTrack = scene.tracks.find((t) => t.targetPath === "camera.target");
-  const fovTrack = scene.tracks.find((t) => t.targetPath === "camera.fov");
-
+  const cameraValues = getCameraEvaluatedValues(scene, currentFrame);
   const posKf = findKeyframeAt(scene, "camera.pos", intFrame);
   const targetKf = findKeyframeAt(scene, "camera.target", intFrame);
   const fovKf = findKeyframeAt(scene, "camera.fov", intFrame);
+  const posTrack = scene.tracks.find((t) => t.targetPath === "camera.pos");
+  const targetTrack = scene.tracks.find((t) => t.targetPath === "camera.target");
+  const fovTrack = scene.tracks.find((t) => t.targetPath === "camera.fov");
 
   const commitCameraPosOrTarget = (
     path: "camera.pos" | "camera.target",
     nextVal: Vec3,
     easing: EasingMode,
   ): void => {
-    const checkPos = path === "camera.pos" ? nextVal : camPos;
-    const checkTarget = path === "camera.target" ? nextVal : camTarget;
-    const valid = validateCameraInputs(checkPos, checkTarget, camFov);
+    const currentScene = opClient.currentScene;
+    if (!currentScene) return;
+    const frame = Math.round(currentFrame);
+    const values = getCameraEvaluatedValues(currentScene, currentFrame);
+    const checkPos = path === "camera.pos" ? nextVal : values.pos;
+    const checkTarget = path === "camera.target" ? nextVal : values.target;
+    const valid = validateCameraInputs(checkPos, checkTarget, values.fov);
     if (!valid.ok) {
       setBanner("op", { title: "Invalid Camera", message: valid.error, severity: "error" });
       return;
     }
-    const track = path === "camera.pos" ? posTrack : targetTrack;
-    const kfHere = path === "camera.pos" ? posKf : targetKf;
+    const track = currentScene.tracks.find((t) => t.targetPath === path);
+    const kfHere = findKeyframeAt(currentScene, path, frame);
     if (kfHere !== null) {
-      void opClient.enqueueOp(`Update ${path} @ f${intFrame}`, buildKfSetOp(path, intFrame, nextVal, easing));
+      void opClient.enqueueOp(
+        `Update ${path} @ f${frame}`,
+        buildKfSetOp(path, frame, nextVal, easing),
+      );
     } else if (!track || track.keyframes.length === 0) {
       void opClient.enqueueOp(`Set default ${path}`, {
         type: "camera.setDefault",
         ...(path === "camera.pos" ? { pos: nextVal } : { target: nextVal }),
       });
     } else {
-      void opClient.enqueueOp(`Set KF ${path} @ f${intFrame}`, buildKfSetOp(path, intFrame, nextVal, easing));
+      void opClient.enqueueOp(
+        `Set KF ${path} @ f${frame}`,
+        buildKfSetOp(path, frame, nextVal, easing),
+      );
     }
   };
 
-  inspectorBodyEl.appendChild(
-    createVec3ControlCard({
-      title: "Camera Position",
-      targetPath: "camera.pos",
-      modeNote: posKf
-        ? `Editing keyframe @ frame ${intFrame}`
-        : !posTrack || posTrack.keyframes.length === 0
-          ? "Editing Base Default (camera.setDefault)"
-          : `Interpolated — edits create KF @ frame ${intFrame}`,
-      value: camPos,
-      min: -25,
-      max: 25,
-      step: 0.25,
-      hasKeyframeHere: posKf !== null,
-      currentEasing: posKf?.easing ?? selectedEasing,
-      onCommitValue: (v, e) => commitCameraPosOrTarget("camera.pos", v, e),
-      onSetKeyframe: (v, e) => {
-        const valid = validateCameraInputs(v, camTarget, camFov);
-        if (!valid.ok) {
-          setBanner("op", { title: "Invalid Camera", message: valid.error, severity: "error" });
-          return;
-        }
-        void opClient.enqueueOp(`Set KF camera.pos @ f${intFrame}`, buildKfSetOp("camera.pos", intFrame, v, e));
-      },
-      onDeleteKeyframe: () => {
-        void opClient.enqueueOp(`Delete KF camera.pos @ f${intFrame}`, {
-          type: "kf.remove",
-          targetPath: "camera.pos",
-          frame: intFrame,
-        });
-      },
-    }),
-  );
+  const updateCameraVec3 = (path: "camera.pos" | "camera.target", handle: Vec3ControlCardHandle): void => {
+    const currentScene = opClient.currentScene;
+    if (!currentScene) return;
+    const frame = Math.round(currentFrame);
+    const kf = findKeyframeAt(currentScene, path, frame);
+    const track = currentScene.tracks.find((t) => t.targetPath === path);
+    handle.update({
+      value: getEvaluatedValueForTarget(currentScene, path, currentFrame) as Vec3,
+      modeNote: formatCameraModeNote(
+        frame,
+        kf !== null,
+        track !== undefined && track.keyframes.length > 0,
+      ),
+      hasKeyframeHere: kf !== null,
+      currentEasing: kf?.easing ?? selectedEasing,
+    });
+  };
 
-  inspectorBodyEl.appendChild(
-    createVec3ControlCard({
-      title: "Camera Target",
-      targetPath: "camera.target",
-      modeNote: targetKf
-        ? `Editing keyframe @ frame ${intFrame}`
-        : !targetTrack || targetTrack.keyframes.length === 0
-          ? "Editing Base Default (camera.setDefault)"
-          : `Interpolated — edits create KF @ frame ${intFrame}`,
-      value: camTarget,
-      min: -25,
-      max: 25,
-      step: 0.25,
-      hasKeyframeHere: targetKf !== null,
-      currentEasing: targetKf?.easing ?? selectedEasing,
-      onCommitValue: (v, e) => commitCameraPosOrTarget("camera.target", v, e),
-      onSetKeyframe: (v, e) => {
-        const valid = validateCameraInputs(camPos, v, camFov);
-        if (!valid.ok) {
-          setBanner("op", { title: "Invalid Camera", message: valid.error, severity: "error" });
-          return;
-        }
-        void opClient.enqueueOp(`Set KF camera.target @ f${intFrame}`, buildKfSetOp("camera.target", intFrame, v, e));
-      },
-      onDeleteKeyframe: () => {
-        void opClient.enqueueOp(`Delete KF camera.target @ f${intFrame}`, {
-          type: "kf.remove",
-          targetPath: "camera.target",
-          frame: intFrame,
-        });
-      },
-    }),
-  );
+  const posHandle = createVec3ControlCard({
+    title: "Camera Position",
+    targetPath: "camera.pos",
+    modeNote: formatCameraModeNote(
+      intFrame,
+      posKf !== null,
+      posTrack !== undefined && posTrack.keyframes.length > 0,
+    ),
+    value: cameraValues.pos,
+    min: -25,
+    max: 25,
+    step: 0.25,
+    hasKeyframeHere: posKf !== null,
+    currentEasing: posKf?.easing ?? selectedEasing,
+    onCommitValue: (v, e) => commitCameraPosOrTarget("camera.pos", v, e),
+    onSetKeyframe: (v, e) => {
+      const currentScene = opClient.currentScene;
+      if (!currentScene) return;
+      const frame = Math.round(currentFrame);
+      const values = getCameraEvaluatedValues(currentScene, currentFrame);
+      const valid = validateCameraInputs(v, values.target, values.fov);
+      if (!valid.ok) {
+        setBanner("op", { title: "Invalid Camera", message: valid.error, severity: "error" });
+        return;
+      }
+      void opClient.enqueueOp(
+        `Set KF camera.pos @ f${frame}`,
+        buildKfSetOp("camera.pos", frame, v, e),
+      );
+    },
+    onDeleteKeyframe: () => {
+      const frame = Math.round(currentFrame);
+      void opClient.enqueueOp(`Delete KF camera.pos @ f${frame}`, {
+        type: "kf.remove",
+        targetPath: "camera.pos",
+        frame,
+      });
+    },
+  });
+  inspectorBodyEl.appendChild(posHandle.element);
+
+  const targetHandle = createVec3ControlCard({
+    title: "Camera Target",
+    targetPath: "camera.target",
+    modeNote: formatCameraModeNote(
+      intFrame,
+      targetKf !== null,
+      targetTrack !== undefined && targetTrack.keyframes.length > 0,
+    ),
+    value: cameraValues.target,
+    min: -25,
+    max: 25,
+    step: 0.25,
+    hasKeyframeHere: targetKf !== null,
+    currentEasing: targetKf?.easing ?? selectedEasing,
+    onCommitValue: (v, e) => commitCameraPosOrTarget("camera.target", v, e),
+    onSetKeyframe: (v, e) => {
+      const currentScene = opClient.currentScene;
+      if (!currentScene) return;
+      const frame = Math.round(currentFrame);
+      const values = getCameraEvaluatedValues(currentScene, currentFrame);
+      const valid = validateCameraInputs(values.pos, v, values.fov);
+      if (!valid.ok) {
+        setBanner("op", { title: "Invalid Camera", message: valid.error, severity: "error" });
+        return;
+      }
+      void opClient.enqueueOp(
+        `Set KF camera.target @ f${frame}`,
+        buildKfSetOp("camera.target", frame, v, e),
+      );
+    },
+    onDeleteKeyframe: () => {
+      const frame = Math.round(currentFrame);
+      void opClient.enqueueOp(`Delete KF camera.target @ f${frame}`, {
+        type: "kf.remove",
+        targetPath: "camera.target",
+        frame,
+      });
+    },
+  });
+  inspectorBodyEl.appendChild(targetHandle.element);
 
   // Camera FOV scalar card
   const fovCard = document.createElement("div");
@@ -861,14 +1054,13 @@ function renderInspector(): void {
       <span>Camera FOV (deg)</span>
       <span class="mono-tag">camera.fov</span>
     </div>
-    <div class="mode-note">${
-      fovKf
-        ? `Editing keyframe @ frame ${intFrame}`
-        : !fovTrack || fovTrack.keyframes.length === 0
-          ? "Editing Base Default (camera.setDefault)"
-          : `Interpolated — edits create KF @ frame ${intFrame}`
-    }</div>
+    <div class="mode-note">${formatCameraModeNote(
+      intFrame,
+      fovKf !== null,
+      fovTrack !== undefined && fovTrack.keyframes.length > 0,
+    )}</div>
   `;
+  const fovNoteEl = fovCard.querySelector<HTMLDivElement>(".mode-note");
 
   const fovRow = document.createElement("div");
   fovRow.className = "vec3-row";
@@ -880,26 +1072,38 @@ function renderInspector(): void {
   fovSlider.min = "10";
   fovSlider.max = "140";
   fovSlider.step = "1";
-  fovSlider.value = String(Math.max(10, Math.min(140, camFov)));
+  fovSlider.value = String(clampControlValue(cameraValues.fov, 10, 140));
   const fovNum = document.createElement("input");
   fovNum.type = "number";
   fovNum.className = "num-input";
   fovNum.step = "any";
-  fovNum.value = String(Number(camFov.toFixed(2)));
+  fovNum.value = String(Number(cameraValues.fov.toFixed(2)));
 
-  let draftFov = camFov;
+  let draftFov = cameraValues.fov;
   const commitFov = (): void => {
-    const valid = validateCameraInputs(camPos, camTarget, draftFov);
+    const currentScene = opClient.currentScene;
+    if (!currentScene) return;
+    const frame = Math.round(currentFrame);
+    const values = getCameraEvaluatedValues(currentScene, currentFrame);
+    const valid = validateCameraInputs(values.pos, values.target, draftFov);
     if (!valid.ok) {
       setBanner("op", { title: "Invalid FOV", message: valid.error, severity: "error" });
       return;
     }
-    if (fovKf !== null) {
-      void opClient.enqueueOp(`Update camera.fov @ f${intFrame}`, buildKfSetOp("camera.fov", intFrame, draftFov, selectedEasing));
-    } else if (!fovTrack || fovTrack.keyframes.length === 0) {
+    const track = currentScene.tracks.find((t) => t.targetPath === "camera.fov");
+    const kfHere = findKeyframeAt(currentScene, "camera.fov", frame);
+    if (kfHere !== null) {
+      void opClient.enqueueOp(
+        `Update camera.fov @ f${frame}`,
+        buildKfSetOp("camera.fov", frame, draftFov, selectedEasing),
+      );
+    } else if (!track || track.keyframes.length === 0) {
       void opClient.enqueueOp("Set default camera.fov", { type: "camera.setDefault", fov: draftFov });
     } else {
-      void opClient.enqueueOp(`Set KF camera.fov @ f${intFrame}`, buildKfSetOp("camera.fov", intFrame, draftFov, selectedEasing));
+      void opClient.enqueueOp(
+        `Set KF camera.fov @ f${frame}`,
+        buildKfSetOp("camera.fov", frame, draftFov, selectedEasing),
+      );
     }
   };
 
@@ -912,7 +1116,7 @@ function renderInspector(): void {
     const n = Number(fovNum.value);
     if (Number.isFinite(n)) {
       draftFov = n;
-      fovSlider.value = String(Math.max(10, Math.min(140, n)));
+      fovSlider.value = String(clampControlValue(n, 10, 140));
       commitFov();
     }
   };
@@ -936,12 +1140,19 @@ function renderInspector(): void {
   fovSetBtn.className = "small-btn small-btn--primary";
   fovSetBtn.textContent = fovKf ? "Update KF" : "Set KF";
   fovSetBtn.addEventListener("click", () => {
-    const valid = validateCameraInputs(camPos, camTarget, draftFov);
+    const currentScene = opClient.currentScene;
+    if (!currentScene) return;
+    const frame = Math.round(currentFrame);
+    const values = getCameraEvaluatedValues(currentScene, currentFrame);
+    const valid = validateCameraInputs(values.pos, values.target, draftFov);
     if (!valid.ok) {
       setBanner("op", { title: "Invalid FOV", message: valid.error, severity: "error" });
       return;
     }
-    void opClient.enqueueOp(`Set KF camera.fov @ f${intFrame}`, buildKfSetOp("camera.fov", intFrame, draftFov, selectedEasing));
+    void opClient.enqueueOp(
+      `Set KF camera.fov @ f${frame}`,
+      buildKfSetOp("camera.fov", frame, draftFov, selectedEasing),
+    );
   });
   const fovDelBtn = document.createElement("button");
   fovDelBtn.type = "button";
@@ -949,16 +1160,48 @@ function renderInspector(): void {
   fovDelBtn.textContent = "Delete KF";
   fovDelBtn.disabled = fovKf === null;
   fovDelBtn.addEventListener("click", () => {
-    void opClient.enqueueOp(`Delete KF camera.fov @ f${intFrame}`, {
+    const frame = Math.round(currentFrame);
+    void opClient.enqueueOp(`Delete KF camera.fov @ f${frame}`, {
       type: "kf.remove",
       targetPath: "camera.fov",
-      frame: intFrame,
+      frame,
     });
   });
   fovActions.appendChild(fovSetBtn);
   fovActions.appendChild(fovDelBtn);
   fovCard.appendChild(fovActions);
   inspectorBodyEl.appendChild(fovCard);
+
+  inspectorFrameUpdater = () => {
+    updateCameraVec3("camera.pos", posHandle);
+    updateCameraVec3("camera.target", targetHandle);
+    const currentScene = opClient.currentScene;
+    if (!currentScene) return;
+    const frame = Math.round(currentFrame);
+    const kf = findKeyframeAt(currentScene, "camera.fov", frame);
+    const track = currentScene.tracks.find((t) => t.targetPath === "camera.fov");
+    const value = getEvaluatedValueForTarget(currentScene, "camera.fov", currentFrame) as number;
+    if (fovNoteEl) {
+      fovNoteEl.textContent = formatCameraModeNote(
+        frame,
+        kf !== null,
+        track !== undefined && track.keyframes.length > 0,
+      );
+    }
+    const sliderActive = isActivelyEditing(fovSlider);
+    const numActive = isActivelyEditing(fovNum);
+    if (!sliderActive) {
+      fovSlider.value = String(clampControlValue(value, 10, 140));
+    }
+    if (!numActive) {
+      fovNum.value = String(Number(value.toFixed(2)));
+    }
+    if (!sliderActive && !numActive) {
+      draftFov = value;
+    }
+    fovSetBtn.textContent = kf ? "Update KF" : "Set KF";
+    fovDelBtn.disabled = kf === null;
+  };
 }
 
 function refreshTimelineAndInspector(): void {
@@ -1008,11 +1251,8 @@ function applyFrame(frame: number): void {
   currentFrame = Math.max(0, Math.min(scene.meta.durationFrames, frame));
   renderer.setFrame(currentFrame);
   updatePlaybackReadout();
-  if (!isPlaying) {
-    refreshTimelineAndInspector();
-  } else {
-    timelineView.render(scene, currentFrame, activeTrack, selectedKeyframe);
-  }
+  timelineView.setFrame(currentFrame);
+  updateInspectorFrameValues();
 }
 
 function setCameraMode(mode: CameraMode): void {
@@ -1024,6 +1264,55 @@ function setCameraMode(mode: CameraMode): void {
   camSceneBtn.setAttribute("aria-pressed", String(!isEditor));
 }
 
+function stopAudioSource(): void {
+  const source = audioState.source;
+  audioState.source = null;
+  if (!source) return;
+  source.onended = null;
+  try {
+    source.stop();
+  } catch {
+    // Source already ended or never started.
+  }
+  try {
+    source.disconnect();
+  } catch {
+    // Ignore disconnect errors on ended sources.
+  }
+}
+
+function syncAudioToPlayback(): void {
+  stopAudioSource();
+  const scene = opClient.currentScene;
+  const buffer = audioState.buffer;
+  const context = audioState.context;
+  if (!isPlaying || !scene || !buffer || !context) return;
+  if (context.state === "suspended") {
+    void context.resume().catch(() => {
+      // Browser may reject resume without a user gesture; playback continues silently.
+    });
+  }
+  const offset = frameToAudioOffsetSeconds(currentFrame, scene.meta.fps, buffer.duration);
+  if (!(offset < buffer.duration)) return;
+  const source = context.createBufferSource();
+  source.buffer = buffer;
+  source.connect(context.destination);
+  source.onended = () => {
+    if (audioState.source === source) audioState.source = null;
+  };
+  try {
+    source.start(0, offset);
+  } catch {
+    try {
+      source.disconnect();
+    } catch {
+      // Ignore disconnect errors.
+    }
+    return;
+  }
+  audioState.source = source;
+}
+
 function stopPlayback(): void {
   isPlaying = false;
   lastTickMs = null;
@@ -1033,6 +1322,7 @@ function stopPlayback(): void {
     window.cancelAnimationFrame(rafId);
     rafId = null;
   }
+  stopAudioSource();
 }
 
 function tickPlayback(nowMs: number): void {
@@ -1046,8 +1336,11 @@ function tickPlayback(nowMs: number): void {
   lastTickMs = nowMs;
   const duration = scene.meta.durationFrames;
   if (duration > 0) {
+    const prevFrame = currentFrame;
     const nextFrame = (currentFrame + dtSeconds * scene.meta.fps) % duration;
+    const looped = nextFrame < prevFrame;
     applyFrame(nextFrame);
+    if (looped) syncAudioToPlayback();
   }
   rafId = window.requestAnimationFrame(tickPlayback);
 }
@@ -1059,10 +1352,16 @@ function startPlayback(): void {
   lastTickMs = null;
   playPauseBtn.textContent = "Pause";
   playPauseBtn.setAttribute("aria-pressed", "true");
+  syncAudioToPlayback();
   rafId = window.requestAnimationFrame(tickPlayback);
 }
 
+const authoritativeSceneGate = createRevisionGate();
+
 function applyAuthoritativeScene(scene: Scene, revision: string): void {
+  if (!authoritativeSceneGate.shouldApply(revision)) {
+    return;
+  }
   revisionBadgeEl.textContent = `rev: ${revision.slice(0, 8)}`;
   revisionBadgeEl.title = `Revision: ${revision}`;
 
@@ -1098,7 +1397,7 @@ canvas.addEventListener("pointermove", (e: PointerEvent) => {
       hit,
       showGhost: activeTool === "place",
       ghostPos: hit.adjacentPos,
-      ghostColorHex: getBlockColorHex(activeBlockId),
+      ghostColorHex: getBlockColorHex(activeBlockId, activeBlockProps),
     });
   } else if (activeTool === "place") {
     const groundPos = renderer.pickGroundPlane(e.clientX, e.clientY);
@@ -1106,7 +1405,7 @@ canvas.addEventListener("pointermove", (e: PointerEvent) => {
       hit: null,
       showGhost: groundPos !== null,
       ghostPos: groundPos,
-      ghostColorHex: getBlockColorHex(activeBlockId),
+      ghostColorHex: getBlockColorHex(activeBlockId, activeBlockProps),
     });
   } else {
     renderer.setHoverPreview({ hit: null, showGhost: false });
@@ -1178,10 +1477,12 @@ canvas.addEventListener("pointerup", (e: PointerEvent) => {
         setBanner("op", { title: "Invalid Block ID", message: check.error, severity: "error" });
         return;
       }
-      void opClient.enqueueOp(`Place ${activeBlockId} @ [${targetPos.join(",")}]`, {
+      const props = cloneBlockProps(activeBlockProps);
+      void opClient.enqueueOp(`Place ${formatActiveBlockLabel()} @ [${targetPos.join(",")}]`, {
         type: "block.set",
         pos: [...targetPos],
         blockId: activeBlockId,
+        ...(props !== undefined ? { props } : {}),
       });
     }
     return;
@@ -1201,7 +1502,13 @@ canvas.addEventListener("pointerup", (e: PointerEvent) => {
   if (hit === null) {
     setSelection(null);
   } else if (hit.kind === "block") {
-    setSelection({ kind: "block", pos: [...hit.blockPos], blockId: hit.blockId });
+    const props = cloneBlockProps(hit.props);
+    setSelection({
+      kind: "block",
+      pos: [...hit.blockPos],
+      blockId: hit.blockId,
+      ...(props !== undefined ? { props } : {}),
+    });
   } else if (hit.kind === "steve") {
     setSelection({ kind: "steve", partId: hit.partId });
   }
@@ -1302,8 +1609,15 @@ customBlockForm.addEventListener("submit", (e: SubmitEvent) => {
     customBlockErrorEl.hidden = false;
     return;
   }
+  const parsedProps = parseBlockPropsInput(customBlockPropsInput.value);
+  if (!parsedProps.ok) {
+    customBlockErrorEl.textContent = parsedProps.error;
+    customBlockErrorEl.hidden = false;
+    return;
+  }
   customBlockErrorEl.hidden = true;
   activeBlockId = raw;
+  activeBlockProps = cloneBlockProps(parsedProps.props);
   renderBlockPalette();
   setTool("place");
 });
@@ -1552,9 +1866,184 @@ walkGenerateBtn.addEventListener("click", () => {
     });
 });
 
+// Physics & Simulation panel wiring
+const physicsBakeBtn = requireEl<HTMLButtonElement>("physics-bake-btn");
+const physicsBakeNote = requireEl<HTMLElement>("physics-bake-note");
+const fluidTicksInput = requireEl<HTMLInputElement>("fluid-ticks-input");
+const fluidStepBtn = requireEl<HTMLButtonElement>("fluid-step-btn");
+const fluidStepNote = requireEl<HTMLElement>("fluid-step-note");
+const redstoneTicksInput = requireEl<HTMLInputElement>("redstone-ticks-input");
+const redstoneStepBtn = requireEl<HTMLButtonElement>("redstone-step-btn");
+const redstoneStepNote = requireEl<HTMLElement>("redstone-step-note");
+
+function showSimulationError(message: string): void {
+  setBanner("op", {
+    title: "Simulation Failed",
+    message,
+    severity: "error",
+  });
+}
+
+function readBakeInputs():
+  | { ok: true; startPos: Vec3; to: Vec3; walkSpeed: number; startFrame: number }
+  | { ok: false; error: string } {
+  const readCoord = (el: HTMLInputElement): number | null => {
+    const raw = el.value.trim();
+    if (raw === "") return null;
+    const value = Number(raw);
+    return Number.isFinite(value) ? value : null;
+  };
+  const fx = readCoord(walkFromX);
+  const fy = readCoord(walkFromY);
+  const fz = readCoord(walkFromZ);
+  const tx = readCoord(walkToX);
+  const ty = readCoord(walkToY);
+  const tz = readCoord(walkToZ);
+  if (fx === null || fy === null || fz === null) {
+    return { ok: false, error: "Walk Animator From (X, Y, Z) must be finite numbers." };
+  }
+  if (tx === null || ty === null || tz === null) {
+    return { ok: false, error: "Walk Animator To (X, Y, Z) must be finite numbers." };
+  }
+
+  const speedRaw = walkSpeedInput.value.trim();
+  let walkSpeed = 4.317;
+  if (speedRaw !== "") {
+    walkSpeed = Number(speedRaw);
+    if (!Number.isFinite(walkSpeed) || walkSpeed <= 0) {
+      return { ok: false, error: "Walk Animator Speed must be a finite number greater than 0." };
+    }
+  }
+
+  const startFrameRaw = walkStartFrameInput.value.trim();
+  let startFrame = 0;
+  if (startFrameRaw !== "") {
+    startFrame = Number(startFrameRaw);
+    if (!Number.isFinite(startFrame) || !Number.isInteger(startFrame) || startFrame < 0) {
+      return { ok: false, error: "Walk Animator Start Frame must be a whole number >= 0." };
+    }
+  }
+
+  return {
+    ok: true,
+    startPos: [fx, fy, fz],
+    to: [tx, ty, tz],
+    walkSpeed,
+    startFrame,
+  };
+}
+
+physicsBakeBtn.addEventListener("click", () => {
+  try {
+    const scene = opClient.currentScene;
+    if (!scene) {
+      showSimulationError("Connect to a scene before baking physics.");
+      return;
+    }
+    const inputs = readBakeInputs();
+    if (!inputs.ok) {
+      showSimulationError(inputs.error);
+      return;
+    }
+    const result = bakePhysicsToKeyframes({
+      scene,
+      startPos: inputs.startPos,
+      waypoints: [inputs.to],
+      walkSpeed: inputs.walkSpeed,
+      startFrame: inputs.startFrame,
+    });
+    if (result.ops.length === 0) {
+      showSimulationError("Physics bake produced no keyframes.");
+      return;
+    }
+    physicsBakeNote.textContent = formatBakeSummary(
+      result.samples.length,
+      result.ops.length,
+      result.events.length,
+    );
+    void opClient.enqueueOp("Bake physics walk", result.batchOp);
+  } catch (error) {
+    showSimulationError(error instanceof Error ? error.message : String(error));
+  }
+});
+
+fluidStepBtn.addEventListener("click", () => {
+  try {
+    const scene = opClient.currentScene;
+    if (!scene) {
+      showSimulationError("Connect to a scene before simulating fluids.");
+      return;
+    }
+    const parsed = parseSimulationTicks(fluidTicksInput.value, 1, 200);
+    if (!parsed.ok) {
+      showSimulationError(parsed.error);
+      return;
+    }
+    const ticks = parsed.value;
+    const result = simulateFluids(scene, { maxTicks: ticks });
+    if (result.finalOps.length === 0) {
+      fluidStepNote.textContent = "No fluid changes";
+      return;
+    }
+    const reactionCount = result.events.filter((e) => e.type === "reaction").length;
+    fluidStepNote.textContent = formatSimSummary(
+      "Fluid",
+      result.snapshots.length,
+      result.finalOps.length,
+      result.events.length,
+      `${reactionCount} reactions`,
+    );
+    void opClient.enqueueOp(`Fluid sim (${ticks} ticks)`, {
+      type: "batch",
+      ops: result.finalOps,
+    });
+  } catch (error) {
+    showSimulationError(error instanceof Error ? error.message : String(error));
+  }
+});
+
+redstoneStepBtn.addEventListener("click", () => {
+  try {
+    const scene = opClient.currentScene;
+    if (!scene) {
+      showSimulationError("Connect to a scene before simulating redstone.");
+      return;
+    }
+    const parsed = parseSimulationTicks(redstoneTicksInput.value, 1, 100);
+    if (!parsed.ok) {
+      showSimulationError(parsed.error);
+      return;
+    }
+    const ticks = parsed.value;
+    const result = simulateRedstone(scene, { maxTicks: ticks });
+    if (result.finalOps.length === 0) {
+      redstoneStepNote.textContent = "No redstone changes";
+      return;
+    }
+    redstoneStepNote.textContent = formatSimSummary(
+      "Redstone",
+      result.snapshots.length,
+      result.finalOps.length,
+      result.events.length,
+      summarizeRedstoneEvents(result.events),
+    );
+    void opClient.enqueueOp(`Redstone sim (${ticks} ticks)`, {
+      type: "batch",
+      ops: result.finalOps,
+    });
+  } catch (error) {
+    showSimulationError(error instanceof Error ? error.message : String(error));
+  }
+});
+
 window.addEventListener("beforeunload", () => {
   isDisposed = true;
   stopPlayback();
+  if (audioState.context && audioState.context.state !== "closed") {
+    void audioState.context.close().catch(() => {
+      // Context may already be closing.
+    });
+  }
   if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
   if (reloadFlashTimer !== null) window.clearTimeout(reloadFlashTimer);
   socket?.close();
@@ -1567,9 +2056,166 @@ const atmosphereSelect = requireEl<HTMLSelectElement>("atmosphere-select");
 atmosphereSelect.addEventListener("change", () => {
   renderer.setAtmosphere(atmosphereSelect.value as AtmospherePreset);
 });
+const weatherSelect = requireEl<HTMLSelectElement>("weather-select");
+weatherSelect.addEventListener("change", () => {
+  renderer.setWeather(weatherSelect.value as WeatherMode);
+});
+renderer.setWeather(weatherSelect.value as WeatherMode);
+const biomeSelect = requireEl<HTMLSelectElement>("biome-select");
+biomeSelect.addEventListener("change", () => {
+  renderer.setBiome(biomeSelect.value as BiomePreset);
+});
+renderer.setBiome(biomeSelect.value as BiomePreset);
+
+// Resource / texture pack selector (built-in presets + live zip/folder import)
+const resourcePackSelect = requireEl<HTMLSelectElement>("resource-pack-select");
+const resourcePackUploadBtn = requireEl<HTMLButtonElement>("resource-pack-upload-btn");
+const resourcePackFolderBtn = requireEl<HTMLButtonElement>("resource-pack-folder-btn");
+const resourcePackFileInput = requireEl<HTMLInputElement>("resource-pack-file-input");
+const resourcePackFolderInput = requireEl<HTMLInputElement>("resource-pack-folder-input");
+const resourcePackBaseTitle = resourcePackSelect.title;
+let currentPackValue = DEFAULT_RESOURCE_PACK_VALUE;
+let currentPackCustomOption: HTMLOptionElement | null = null;
+
+function initializeResourcePackOptions(): void {
+  resourcePackSelect.innerHTML = "";
+  for (const option of getResourcePackOptions()) {
+    const optionEl = document.createElement("option");
+    optionEl.value = option.value;
+    optionEl.textContent = option.label;
+    if (option.value === DEFAULT_RESOURCE_PACK_VALUE) optionEl.selected = true;
+    resourcePackSelect.appendChild(optionEl);
+  }
+}
+
+function removeCustomPackOption(): void {
+  if (currentPackCustomOption) {
+    currentPackCustomOption.remove();
+    currentPackCustomOption = null;
+  }
+}
+
+function reportResourcePackSuccess(sourceLabel: string): void {
+  const info = renderer.getResourcePackInfo();
+  resourcePackSelect.title = `${resourcePackBaseTitle} — ${formatResourcePackInfo(sourceLabel, info)}`;
+}
+
+function reportResourcePackError(error: unknown): void {
+  const message = error instanceof Error ? error.message : String(error);
+  setBanner("op", { title: "Resource Pack Failed", message, severity: "error" });
+}
+
+initializeResourcePackOptions();
+try {
+  renderer.setResourcePackPreset(DEFAULT_RESOURCE_PACK_VALUE);
+} catch (error) {
+  reportResourcePackError(error);
+}
+
+resourcePackSelect.addEventListener("change", () => {
+  const value = resourcePackSelect.value;
+  const previous = currentPackValue;
+  if (!(RESOURCE_PACK_PRESET_LIST as readonly string[]).includes(value)) {
+    reportResourcePackError(new Error(`Unknown resource pack preset: ${value}`));
+    resourcePackSelect.value = previous;
+    return;
+  }
+  const preset = value as ResourcePackPreset;
+  try {
+    renderer.setResourcePackPreset(preset);
+  } catch (error) {
+    reportResourcePackError(error);
+    resourcePackSelect.value = previous;
+    return;
+  }
+  currentPackValue = preset;
+  removeCustomPackOption();
+  resourcePackSelect.value = preset;
+  reportResourcePackSuccess(RESOURCE_PACK_PRESET_LABELS[preset]);
+});
+
+async function applyImportedPack(
+  apply: () => Promise<void>,
+  customName: string,
+  input: HTMLInputElement,
+): Promise<void> {
+  const previous = currentPackValue;
+  try {
+    await apply();
+  } catch (error) {
+    reportResourcePackError(error);
+    resourcePackSelect.value = previous;
+    return;
+  } finally {
+    input.value = "";
+  }
+  removeCustomPackOption();
+  const option = document.createElement("option");
+  option.value = customResourcePackValue(customName);
+  option.textContent = `Pack: ${customName}`;
+  resourcePackSelect.appendChild(option);
+  currentPackCustomOption = option;
+  resourcePackSelect.value = option.value;
+  currentPackValue = option.value;
+  reportResourcePackSuccess(`Pack: ${customName}`);
+}
+
+resourcePackUploadBtn.addEventListener("click", () => {
+  resourcePackFileInput.click();
+});
+resourcePackFileInput.addEventListener("change", () => {
+  const file = resourcePackFileInput.files?.[0];
+  if (!file) return;
+  void applyImportedPack(
+    async () => {
+      const buffer = await file.arrayBuffer();
+      await renderer.setResourcePackZip(new Uint8Array(buffer));
+    },
+    file.name,
+    resourcePackFileInput,
+  );
+});
+
+resourcePackFolderBtn.addEventListener("click", () => {
+  resourcePackFolderInput.click();
+});
+resourcePackFolderInput.addEventListener("change", () => {
+  const fileList = resourcePackFolderInput.files;
+  if (!fileList || fileList.length === 0) return;
+  const entries = Array.from(fileList);
+  const rootName = entries[0]?.webkitRelativePath.split("/")[0] || "Folder";
+  void applyImportedPack(
+    async () => {
+      const loaded = await Promise.all(
+        entries.map(async (file) => {
+          const key = file.webkitRelativePath || file.name;
+          const buffer = await file.arrayBuffer();
+          return [key, new Uint8Array(buffer)] as const;
+        }),
+      );
+      await renderer.setResourcePackFiles(Object.fromEntries(loaded));
+    },
+    rootName,
+    resourcePackFolderInput,
+  );
+});
+
+// Live Render Mode toggle (Fast edit vs. Cinematic shaders: shadows + bloom + ACES + grade)
+const renderModeBtn = requireEl<HTMLButtonElement>("render-mode-btn");
+function updateRenderModeBtn(mode: RenderQualityMode): void {
+  renderModeBtn.textContent = mode === "cinematic" ? "Cinematic" : "Fast";
+  renderModeBtn.classList.toggle("is-active", mode === "cinematic");
+}
+renderModeBtn.addEventListener("click", () => {
+  const next: RenderQualityMode =
+    renderer.getRenderMode() === "cinematic" ? "fast" : "cinematic";
+  renderer.setRenderMode(next);
+  updateRenderModeBtn(next);
+});
 
 // Character skin, custom PNG upload, face expressions, held items, and companion
 const charSkinSelect = requireEl<HTMLSelectElement>("char-skin-select");
+const charCapeSelect = requireEl<HTMLSelectElement>("char-cape-select");
 const charExprSelect = requireEl<HTMLSelectElement>("char-expression-select");
 const charItemSelect = requireEl<HTMLSelectElement>("char-item-select");
 const charUploadSkinBtn = requireEl<HTMLButtonElement>("char-upload-skin-btn");
@@ -1584,6 +2230,10 @@ const compYaw = requireEl<HTMLInputElement>("companion-yaw");
 charSkinSelect.addEventListener("change", () => {
   renderer.setCharacterSkin(charSkinSelect.value as CharacterSkinPreset);
 });
+charCapeSelect.addEventListener("change", () => {
+  renderer.setCapeMode(charCapeSelect.value as CapeMode);
+});
+renderer.setCapeMode(charCapeSelect.value as CapeMode);
 charExprSelect.addEventListener("change", () => {
   renderer.setExpression(charExprSelect.value as FaceExpression);
 });
@@ -1609,19 +2259,22 @@ charUploadSkinInput.addEventListener("change", () => {
 });
 
 function syncCompanion(): void {
-  const skin = compSkinSelect.value;
-  if (skin === "none") {
+  const value = compSkinSelect.value;
+  const isMob = isMobCompanionValue(value);
+  compItemSelect.disabled = isMob;
+  const options = buildCompanionOptions(
+    value,
+    [Number(compX.value), 0, Number(compZ.value)],
+    Number(compYaw.value),
+    compItemSelect.value as HeldItemId,
+  );
+  if (!options) {
     compPosRow.hidden = true;
     renderer.setCompanion(null);
     return;
   }
   compPosRow.hidden = false;
-  renderer.setCompanion({
-    skin: skin as CharacterSkinPreset,
-    pos: [Number(compX.value), 0, Number(compZ.value)],
-    yawDeg: Number(compYaw.value),
-    heldItem: compItemSelect.value as HeldItemId,
-  });
+  renderer.setCompanion(options);
 }
 
 for (const el of [compSkinSelect, compItemSelect, compX, compZ, compYaw]) {
@@ -1629,8 +2282,151 @@ for (const el of [compSkinSelect, compItemSelect, compX, compZ, compYaw]) {
   el.addEventListener("change", syncCompanion);
 }
 
-// Export: PNG Snapshot & WebM Video (deterministic frame-by-frame capture)
+// Timeline audio track: import WAV/MP3, waveform preview, playback sync.
+let audioImportToken = 0;
+
+function getAudioContextCtor(): typeof AudioContext | undefined {
+  const legacy = window as unknown as { webkitAudioContext?: typeof AudioContext };
+  return window.AudioContext ?? legacy.webkitAudioContext;
+}
+
+function drawAudioWaveform(): void {
+  const ctx = audioWaveformCanvas.getContext("2d");
+  if (!ctx) return;
+  const dpr = window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+  const cssWidth = audioWaveformCanvas.clientWidth > 0 ? audioWaveformCanvas.clientWidth : 480;
+  const cssHeight = audioWaveformCanvas.clientHeight > 0 ? audioWaveformCanvas.clientHeight : 44;
+  const pixelWidth = Math.max(1, Math.round(cssWidth * dpr));
+  const pixelHeight = Math.max(1, Math.round(cssHeight * dpr));
+  if (audioWaveformCanvas.width !== pixelWidth) audioWaveformCanvas.width = pixelWidth;
+  if (audioWaveformCanvas.height !== pixelHeight) audioWaveformCanvas.height = pixelHeight;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssWidth, cssHeight);
+
+  const peaks = audioState.peaks;
+  if (!peaks || peaks.length === 0) return;
+  const mid = cssHeight / 2;
+  const slot = cssWidth / peaks.length;
+  const barWidth = Math.max(1, slot * 0.7);
+  ctx.fillStyle = "#38bdf8";
+  for (let i = 0; i < peaks.length; i += 1) {
+    const amp = Math.max(0, Math.min(1, peaks[i] ?? 0));
+    const height = Math.max(1, amp * (cssHeight - 4));
+    ctx.fillRect(i * slot + (slot - barWidth) / 2, mid - height / 2, barWidth, height);
+  }
+}
+
+function resetAudioTrack(): void {
+  audioImportToken += 1;
+  if (isPlaying) stopPlayback();
+  else stopAudioSource();
+  const context = audioState.context;
+  audioState.context = null;
+  audioState.buffer = null;
+  audioState.source = null;
+  audioState.peaks = null;
+  audioState.fileName = "";
+  audioState.durationSeconds = 0;
+  if (context && context.state !== "closed") {
+    void context.close().catch(() => {
+      // Context may already be closing.
+    });
+  }
+  audioTrackLabelEl.textContent = "No audio track";
+  audioTrackLabelEl.title = "";
+  audioClearBtn.hidden = true;
+  audioUploadBtn.textContent = "Import Audio";
+  audioFileInput.value = "";
+  drawAudioWaveform();
+}
+
+audioUploadBtn.addEventListener("click", () => {
+  audioFileInput.click();
+});
+
+audioFileInput.addEventListener("change", () => {
+  const file = audioFileInput.files?.[0];
+  if (!file) return;
+  const token = ++audioImportToken;
+  void (async () => {
+    const AudioCtor = getAudioContextCtor();
+    if (!AudioCtor) {
+      setBanner("op", {
+        title: "Audio Unsupported",
+        message: "This browser does not expose the Web Audio API (AudioContext).",
+        severity: "error",
+      });
+      audioFileInput.value = "";
+      return;
+    }
+    try {
+      const context = audioState.context ?? new AudioCtor();
+      audioState.context = context;
+      if (context.state === "suspended") {
+        try {
+          await context.resume();
+        } catch {
+          // Decoding still works while suspended; playback resume is retried on play.
+        }
+      }
+      const arrayBuffer = await file.arrayBuffer();
+      if (token !== audioImportToken) return;
+      const buffer = await context.decodeAudioData(arrayBuffer);
+      if (token !== audioImportToken) return;
+
+      stopAudioSource();
+      audioState.buffer = buffer;
+      audioState.fileName = file.name;
+      audioState.durationSeconds = buffer.duration;
+
+      const channels = buffer.numberOfChannels;
+      const length = buffer.length;
+      const mono = new Float32Array(length);
+      for (let ch = 0; ch < channels; ch += 1) {
+        const channelData = buffer.getChannelData(ch);
+        const count = Math.min(length, channelData.length);
+        for (let i = 0; i < count; i += 1) {
+          mono[i] = mono[i]! + (channelData[i] ?? 0);
+        }
+      }
+      if (channels > 1) {
+        for (let i = 0; i < length; i += 1) {
+          mono[i] = mono[i]! / channels;
+        }
+      }
+      audioState.peaks = computeWaveformPeaks(mono, 160);
+
+      audioTrackLabelEl.textContent = `${file.name} · ${formatAudioTime(buffer.duration)}`;
+      audioTrackLabelEl.title = file.name;
+      audioClearBtn.hidden = false;
+      audioUploadBtn.textContent = "Replace Audio";
+      drawAudioWaveform();
+      if (isPlaying) syncAudioToPlayback();
+    } catch (err) {
+      if (token !== audioImportToken) return;
+      const message = err instanceof Error ? err.message : String(err);
+      setBanner("op", {
+        title: "Audio Import Failed",
+        message: `Could not decode "${file.name}": ${message}`,
+        severity: "error",
+      });
+    } finally {
+      if (token === audioImportToken) audioFileInput.value = "";
+    }
+  })();
+});
+
+audioClearBtn.addEventListener("click", () => {
+  resetAudioTrack();
+});
+
+window.addEventListener("resize", () => {
+  if (audioState.peaks) drawAudioWaveform();
+});
+
+// Export: PNG Snapshot, PNG Sequence ZIP & WebM Video (deterministic frame-by-frame capture)
 const exportPngBtn = requireEl<HTMLButtonElement>("export-png-btn");
+const exportPngSeqBtn = requireEl<HTMLButtonElement>("export-png-seq-btn");
 const exportVideoBtn = requireEl<HTMLButtonElement>("export-video-btn");
 
 function triggerDownload(url: string, filename: string): void {
@@ -1643,68 +2439,372 @@ function triggerDownload(url: string, filename: string): void {
 }
 
 exportPngBtn.addEventListener("click", () => {
+  // Always render PNG snapshots with Cinematic shaders enabled, then restore edit mode
+  stopPlayback();
+  const prevMode = renderer.getRenderMode();
+  if (prevMode !== "cinematic") {
+    renderer.setRenderMode("cinematic");
+  }
   renderer.renderNow();
   const dataUrl = renderer.getDomElement().toDataURL("image/png");
+  if (prevMode !== "cinematic") {
+    renderer.setRenderMode(prevMode);
+  }
   triggerDownload(dataUrl, `mc-anim-f${Math.round(currentFrame)}.png`);
 });
 
-let isExportingVideo = false;
-exportVideoBtn.addEventListener("click", () => {
-  const scene = opClient.currentScene;
-  if (!scene || isExportingVideo) return;
-  if (typeof MediaRecorder === "undefined") {
-    setBanner("op", {
-      title: "Export Unsupported",
-      message: "Your browser does not support MediaRecorder WebM capture.",
-      severity: "error",
-    });
+let isExportingPngSeq = false;
+let pngSeqCancelled = false;
+const exportPngSeqIdleLabel = exportPngSeqBtn.textContent?.trim() || "PNG Sequence";
+const exportPngSeqIdleTitle = exportPngSeqBtn.title;
+
+function setPngSeqProgress(frame: number, totalFrames: number): void {
+  exportPngSeqBtn.textContent = `Cancel (${frame}/${totalFrames})`;
+}
+
+function canvasToPngBytes(canvas: HTMLCanvasElement): Promise<Uint8Array> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        rejectPromise(new Error("Canvas produced no PNG data."));
+        return;
+      }
+      void blob
+        .arrayBuffer()
+        .then((buffer) => resolvePromise(new Uint8Array(buffer)))
+        .catch((err: unknown) => rejectPromise(err));
+    }, "image/png");
+  });
+}
+
+async function runPngSequenceExport(scene: Scene): Promise<void> {
+  isExportingPngSeq = true;
+  pngSeqCancelled = false;
+  stopPlayback();
+  const prevMode = renderer.getRenderMode();
+  const prevFrame = currentFrame;
+  if (prevMode !== "cinematic") {
+    renderer.setRenderMode("cinematic");
+  }
+  exportPngSeqBtn.title = "Click to cancel PNG sequence export";
+  const canvas = renderer.getDomElement();
+  const totalFrames = Math.max(1, scene.meta.durationFrames);
+  const entries: ZipStoreEntry[] = [];
+  setPngSeqProgress(0, totalFrames);
+
+  try {
+    for (let f = 0; f < totalFrames; f += 1) {
+      if (pngSeqCancelled) break;
+      setPngSeqProgress(f, totalFrames);
+      renderer.setFrame(f);
+      renderer.renderNow();
+      const data = await canvasToPngBytes(canvas);
+      if (pngSeqCancelled) break;
+      entries.push({
+        name: `frame_${String(f).padStart(4, "0")}.png`,
+        data,
+      });
+      if (f % 4 === 3) {
+        // Let cancel clicks and progress repaints run while capturing.
+        await yieldToEventLoop();
+      }
+    }
+    if (pngSeqCancelled) return;
+    if (entries.length === 0) {
+      throw new Error("No PNG frames were captured.");
+    }
+    const bytes = createZipStore(entries);
+    const buffer = new ArrayBuffer(bytes.byteLength);
+    new Uint8Array(buffer).set(bytes);
+    const blob = new Blob([buffer], { type: "application/zip" });
+    const url = URL.createObjectURL(blob);
+    triggerDownload(url, `mc-anim-frames-${Date.now()}.zip`);
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  } catch (err) {
+    if (!pngSeqCancelled) {
+      const message = err instanceof Error ? err.message : String(err);
+      setBanner("op", { title: "PNG Sequence Export Failed", message, severity: "error" });
+    }
+  } finally {
+    isExportingPngSeq = false;
+    pngSeqCancelled = false;
+    if (prevMode !== "cinematic") {
+      renderer.setRenderMode(prevMode);
+    }
+    applyFrame(prevFrame);
+    exportPngSeqBtn.textContent = exportPngSeqIdleLabel;
+    exportPngSeqBtn.title = exportPngSeqIdleTitle;
+  }
+}
+
+exportPngSeqBtn.addEventListener("click", () => {
+  if (isExportingPngSeq) {
+    pngSeqCancelled = true;
+    exportPngSeqBtn.textContent = "Cancelling…";
     return;
   }
+  const scene = opClient.currentScene;
+  if (!scene) return;
+  void runPngSequenceExport(scene);
+});
 
-  isExportingVideo = true;
-  stopPlayback();
-  const prevLabel = exportVideoBtn.textContent;
-  exportVideoBtn.disabled = true;
+let isExportingVideo = false;
+let videoExportCancelled = false;
+const exportVideoIdleLabel = exportVideoBtn.textContent ?? "Export WebM";
+const exportVideoIdleTitle = exportVideoBtn.title;
 
-  const stream = renderer.getDomElement().captureStream(scene.meta.fps);
+interface WebCodecsVideoChoice {
+  config: VideoEncoderConfig;
+  codecId: WebmCodecId;
+}
+
+function setExportProgress(frame: number, totalFrames: number): void {
+  exportVideoBtn.textContent = `Cancel Export (${frame}/${totalFrames})`;
+}
+
+function finishWebmDownload(bytes: Uint8Array): void {
+  const buffer = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(buffer).set(bytes);
+  const blob = new Blob([buffer], { type: "video/webm" });
+  const url = URL.createObjectURL(blob);
+  triggerDownload(url, `mc-anim-${Date.now()}.webm`);
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolvePromise) => {
+    setTimeout(resolvePromise, 0);
+  });
+}
+
+async function pickWebCodecsChoice(
+  width: number,
+  height: number,
+  fps: number,
+): Promise<WebCodecsVideoChoice | null> {
+  if (typeof VideoEncoder === "undefined" || typeof VideoFrame === "undefined") {
+    return null;
+  }
+  const candidates: Array<{ codec: string; codecId: WebmCodecId }> = [
+    { codec: "vp09.00.10.08", codecId: "V_VP9" },
+    { codec: "vp8", codecId: "V_VP8" },
+  ];
+  for (const candidate of candidates) {
+    const config: VideoEncoderConfig = {
+      codec: candidate.codec,
+      width,
+      height,
+      bitrate: 4_000_000,
+      framerate: fps,
+      latencyMode: "quality",
+    };
+    try {
+      const support = await VideoEncoder.isConfigSupported(config);
+      if (support.supported) {
+        return { config, codecId: candidate.codecId };
+      }
+    } catch {
+      // Try the next candidate codec.
+    }
+  }
+  return null;
+}
+
+async function exportWithWebCodecs(
+  canvas: HTMLCanvasElement,
+  totalFrames: number,
+  fps: number,
+  choice: WebCodecsVideoChoice,
+): Promise<void> {
+  const chunks: EncodedVideoChunk[] = [];
+  let encoderError: Error | null = null;
+  const encoder = new VideoEncoder({
+    output: (chunk) => {
+      chunks.push(chunk);
+    },
+    error: (err) => {
+      encoderError = err instanceof Error ? err : new Error(String(err));
+    },
+  });
+  encoder.configure(choice.config);
+  const keyframeInterval = Math.max(1, Math.round(fps));
+  const frameDurationUs = 1_000_000 / fps;
+
+  try {
+    for (let f = 0; f < totalFrames; f += 1) {
+      if (videoExportCancelled) return;
+      if (encoderError !== null) throw encoderError;
+      setExportProgress(f, totalFrames);
+      renderer.setFrame(f);
+      renderer.renderNow();
+      const timestampUs = Math.round((f * 1_000_000) / fps);
+      const frame = new VideoFrame(canvas, {
+        timestamp: timestampUs,
+        duration: Math.round(frameDurationUs),
+      });
+      try {
+        encoder.encode(frame, { keyFrame: f === 0 || f % keyframeInterval === 0 });
+      } finally {
+        frame.close();
+      }
+      while (encoder.encodeQueueSize > 8 && encoderError === null) {
+        await yieldToEventLoop();
+      }
+      if (f % 8 === 7) {
+        // Let cancel clicks and progress repaints run while encoding.
+        await yieldToEventLoop();
+      }
+    }
+    await encoder.flush();
+    if (encoderError !== null) throw encoderError;
+    if (videoExportCancelled) return;
+  } finally {
+    if (encoder.state !== "closed") {
+      encoder.close();
+    }
+  }
+
+  const frames: WebmMuxFrame[] = chunks.map((chunk) => {
+    const data = new Uint8Array(chunk.byteLength);
+    chunk.copyTo(data);
+    return {
+      timestampMs: chunk.timestamp / 1000,
+      data,
+      keyframe: chunk.type === "key",
+    };
+  });
+  if (frames.length === 0) {
+    throw new Error("Video encoder produced no frames.");
+  }
+  const bytes = muxWebm({
+    codecId: choice.codecId,
+    width: choice.config.width,
+    height: choice.config.height,
+    durationMs: Math.round((totalFrames * 1000) / fps),
+    defaultDurationNs: Math.round(1_000_000_000 / fps),
+    frames,
+  });
+  finishWebmDownload(bytes);
+}
+
+async function exportWithMediaRecorder(
+  canvas: HTMLCanvasElement,
+  totalFrames: number,
+  fps: number,
+): Promise<void> {
   const mimeType = MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
     ? "video/webm;codecs=vp9"
     : "video/webm";
-  const recorder = new MediaRecorder(stream, { mimeType });
-  const chunks: BlobPart[] = [];
 
+  let stream = canvas.captureStream(0);
+  let videoTrack = stream.getVideoTracks()[0] as CanvasCaptureMediaStreamTrack | undefined;
+  const canRequestFrames = typeof videoTrack?.requestFrame === "function";
+  if (!canRequestFrames) {
+    for (const track of stream.getTracks()) track.stop();
+    stream = canvas.captureStream(fps);
+  }
+
+  const recorder = new MediaRecorder(stream, { mimeType });
+  const chunks: Blob[] = [];
+  const stopped = new Promise<void>((resolvePromise) => {
+    recorder.onstop = () => resolvePromise();
+  });
   recorder.ondataavailable = (ev) => {
-    if (ev.data && ev.data.size > 0) {
-      chunks.push(ev.data);
-    }
-  };
-  recorder.onstop = () => {
-    const blob = new Blob(chunks, { type: "video/webm" });
-    const url = URL.createObjectURL(blob);
-    triggerDownload(url, `mc-anim-${Date.now()}.webm`);
-    setTimeout(() => URL.revokeObjectURL(url), 5000);
-    isExportingVideo = false;
-    exportVideoBtn.disabled = false;
-    exportVideoBtn.textContent = prevLabel;
+    if (ev.data.size > 0) chunks.push(ev.data);
   };
 
   recorder.start();
-  const totalFrames = scene.meta.durationFrames;
-  const frameIntervalMs = 1000 / scene.meta.fps;
-  let f = 0;
+  const frameIntervalMs = 1000 / fps;
+  const startTimeMs = performance.now();
+  try {
+    for (let f = 0; f < totalFrames; f += 1) {
+      if (videoExportCancelled) break;
+      setExportProgress(f, totalFrames);
+      renderer.setFrame(f);
+      renderer.renderNow();
+      if (canRequestFrames) videoTrack?.requestFrame();
+      const nextFrameAt = startTimeMs + (f + 1) * frameIntervalMs;
+      const waitMs = Math.max(0, nextFrameAt - performance.now());
+      await new Promise<void>((resolvePromise) => {
+        setTimeout(resolvePromise, waitMs);
+      });
+    }
+  } finally {
+    if (recorder.state !== "inactive") recorder.stop();
+    await stopped;
+    for (const track of stream.getTracks()) track.stop();
+  }
+  if (videoExportCancelled) return;
+  const blob = new Blob(chunks, { type: "video/webm" });
+  const url = URL.createObjectURL(blob);
+  triggerDownload(url, `mc-anim-${Date.now()}.webm`);
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
 
-  const step = () => {
-    if (f > totalFrames) {
-      recorder.stop();
+async function runVideoExport(scene: Scene): Promise<void> {
+  isExportingVideo = true;
+  videoExportCancelled = false;
+  stopPlayback();
+  const prevMode = renderer.getRenderMode();
+  const prevFrame = currentFrame;
+  if (prevMode !== "cinematic") {
+    renderer.setRenderMode("cinematic");
+  }
+  exportVideoBtn.title = "Click to cancel export";
+  const canvas = renderer.getDomElement();
+  const fps = scene.meta.fps;
+  const totalFrames = Math.max(1, scene.meta.durationFrames);
+  setExportProgress(0, totalFrames);
+
+  try {
+    const choice = await pickWebCodecsChoice(canvas.width, canvas.height, fps);
+    if (choice !== null) {
+      try {
+        await exportWithWebCodecs(canvas, totalFrames, fps, choice);
+        return;
+      } catch (err) {
+        if (videoExportCancelled) return;
+        if (typeof MediaRecorder === "undefined") throw err;
+        // Fall through to MediaRecorder capture if WebCodecs failed mid-export.
+      }
+    }
+    if (videoExportCancelled) return;
+    if (typeof MediaRecorder === "undefined") {
+      setBanner("op", {
+        title: "Export Unsupported",
+        message:
+          "This browser supports neither WebCodecs VP8/VP9 encoding nor MediaRecorder WebM capture.",
+        severity: "error",
+      });
       return;
     }
-    exportVideoBtn.textContent = `Rec ${f}/${totalFrames}`;
-    applyFrame(f);
-    renderer.renderNow();
-    f += 1;
-    window.setTimeout(step, frameIntervalMs);
-  };
-  step();
+    await exportWithMediaRecorder(canvas, totalFrames, fps);
+  } catch (err) {
+    if (!videoExportCancelled) {
+      const message = err instanceof Error ? err.message : String(err);
+      setBanner("op", { title: "Export Failed", message, severity: "error" });
+    }
+  } finally {
+    isExportingVideo = false;
+    videoExportCancelled = false;
+    if (prevMode !== "cinematic") {
+      renderer.setRenderMode(prevMode);
+    }
+    applyFrame(prevFrame);
+    exportVideoBtn.textContent = exportVideoIdleLabel;
+    exportVideoBtn.title = exportVideoIdleTitle;
+  }
+}
+
+exportVideoBtn.addEventListener("click", () => {
+  if (isExportingVideo) {
+    videoExportCancelled = true;
+    exportVideoBtn.textContent = "Cancelling Export…";
+    return;
+  }
+  const scene = opClient.currentScene;
+  if (!scene) return;
+  void runVideoExport(scene);
 });
 
 // Boot

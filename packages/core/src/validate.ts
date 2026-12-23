@@ -26,7 +26,7 @@ function isFiniteNumber(value: unknown): value is number {
 }
 
 function isFiniteInteger(value: unknown): value is number {
-  return typeof value === "number" && Number.isInteger(value);
+  return typeof value === "number" && Number.isSafeInteger(value);
 }
 
 function isPositiveInteger(value: unknown): value is number {

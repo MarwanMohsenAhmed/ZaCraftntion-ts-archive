@@ -32,7 +32,7 @@ function isFiniteNumber(v: unknown): v is number {
 }
 
 function isInteger(v: unknown): v is number {
-  return typeof v === "number" && Number.isInteger(v);
+  return typeof v === "number" && Number.isSafeInteger(v);
 }
 
 function isIntegerVec3(v: unknown): v is Vec3 {

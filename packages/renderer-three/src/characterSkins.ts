@@ -5,6 +5,7 @@
 import * as THREE from "three";
 import {
   STEVE_SKIN_FACE_RECTS,
+  STEVE_SKIN_OVERLAY_FACE_RECTS,
   STEVE_SKIN_SIZE,
   generateDefaultSteveSkinPixels,
 } from "./steveSkin.js";
@@ -73,6 +74,16 @@ function fillPart(
   rgb: readonly [number, number, number],
 ): void {
   for (const r of STEVE_SKIN_FACE_RECTS[partId]) {
+    paintRect(pixels, r, rgb);
+  }
+}
+
+function fillOverlayPart(
+  pixels: Uint8Array<ArrayBuffer>,
+  partId: keyof typeof STEVE_SKIN_FACE_RECTS,
+  rgb: readonly [number, number, number],
+): void {
+  for (const r of STEVE_SKIN_OVERLAY_FACE_RECTS[partId]) {
     paintRect(pixels, r, rgb);
   }
 }
@@ -151,6 +162,13 @@ export function generateCharacterSkinPixels(
         paintRect(pixels, { x: r.x, y: r.y + 10, w: r.w, h: 2 }, hexToRgb(0x4a4a4a));
       }
     }
+    // Second layer: hair, tunic jacket, sleeves, trousers.
+    fillOverlayPart(pixels, "head", hexToRgb(0xc4631f));
+    fillOverlayPart(pixels, "torso", hexToRgb(0x4f7a32));
+    fillOverlayPart(pixels, "leftArm", hexToRgb(0x4f7a32));
+    fillOverlayPart(pixels, "rightArm", hexToRgb(0x4f7a32));
+    fillOverlayPart(pixels, "leftLeg", hexToRgb(0x553720));
+    fillOverlayPart(pixels, "rightLeg", hexToRgb(0x553720));
     return pixels;
   }
 
@@ -196,6 +214,13 @@ export function generateCharacterSkinPixels(
         paintRect(pixels, { x: r.x, y: r.y + 10, w: r.w, h: 2 }, legend.p);
       }
     }
+    // Second layer: ragged hair/hat, shirt jacket, sleeves, trousers.
+    fillOverlayPart(pixels, "head", hexToRgb(0x395c30));
+    fillOverlayPart(pixels, "torso", hexToRgb(0x006872));
+    fillOverlayPart(pixels, "leftArm", hexToRgb(0x4a763f));
+    fillOverlayPart(pixels, "rightArm", hexToRgb(0x4a763f));
+    fillOverlayPart(pixels, "leftLeg", hexToRgb(0x1b1f49));
+    fillOverlayPart(pixels, "rightLeg", hexToRgb(0x1b1f49));
     return pixels;
   }
 
@@ -246,6 +271,13 @@ export function generateCharacterSkinPixels(
     fillPart(pixels, "rightArm", legend.B);
     fillPart(pixels, "leftLeg", legend.b);
     fillPart(pixels, "rightLeg", legend.b);
+    // Second layer: pale skull-cap, ribcage shell, bone sleeves and shin guards.
+    fillOverlayPart(pixels, "head", hexToRgb(0xe8e8e8));
+    fillOverlayPart(pixels, "torso", hexToRgb(0xcccccc));
+    fillOverlayPart(pixels, "leftArm", hexToRgb(0xcccccc));
+    fillOverlayPart(pixels, "rightArm", hexToRgb(0xcccccc));
+    fillOverlayPart(pixels, "leftLeg", hexToRgb(0x9a9a9a));
+    fillOverlayPart(pixels, "rightLeg", hexToRgb(0x9a9a9a));
     return pixels;
   }
 
@@ -277,6 +309,13 @@ export function generateCharacterSkinPixels(
   fillPart(pixels, "rightArm", legend.c);
   fillPart(pixels, "leftLeg", legend.C);
   fillPart(pixels, "rightLeg", legend.C);
+  // Second layer: mottled leaf shell across all parts.
+  fillOverlayPart(pixels, "head", hexToRgb(0x5fca4d));
+  fillOverlayPart(pixels, "torso", hexToRgb(0x46a836));
+  fillOverlayPart(pixels, "leftArm", hexToRgb(0x5fca4d));
+  fillOverlayPart(pixels, "rightArm", hexToRgb(0x5fca4d));
+  fillOverlayPart(pixels, "leftLeg", hexToRgb(0x46a836));
+  fillOverlayPart(pixels, "rightLeg", hexToRgb(0x46a836));
   return pixels;
 }
 

@@ -42,10 +42,48 @@
             <option value="studio">Studio</option>
           </select>
 
-          <button id="export-png-btn" class="tool-btn tool-btn--compact" type="button" title="Download current frame as PNG">
+          <select id="weather-select" class="easing-select" title="Particle weather around camera" aria-label="Weather preset">
+            <option value="clear" selected>Clear</option>
+            <option value="rain">Rain</option>
+            <option value="snow">Snow</option>
+          </select>
+
+          <select id="biome-select" class="easing-select" title="Biome grass/leaves/water tint" aria-label="Biome tint preset">
+            <option value="plains" selected>Plains</option>
+            <option value="desert">Desert</option>
+            <option value="taiga">Taiga</option>
+            <option value="cherry_grove">Cherry Grove</option>
+            <option value="swamp">Swamp</option>
+          </select>
+
+          <select id="resource-pack-select" class="easing-select" title="Resource/texture pack (live hot-swap)" aria-label="Resource pack preset">
+            <option value="default" selected>Default Minecraft Style</option>
+            <option value="faithful32">Faithful 32×</option>
+            <option value="barebones">Bare Bones / Plastic</option>
+            <option value="medieval">Medieval / Rustic</option>
+            <option value="retro_alpha">Retro Alpha</option>
+          </select>
+
+          <button id="resource-pack-upload-btn" class="tool-btn tool-btn--compact" type="button" title="Import Minecraft resource pack .zip">
+            Pack ZIP
+          </button>
+          <button id="resource-pack-folder-btn" class="tool-btn tool-btn--compact" type="button" title="Import unpacked resource pack folder">
+            Pack Folder
+          </button>
+          <input id="resource-pack-file-input" type="file" accept=".zip,application/zip" hidden />
+          <input id="resource-pack-folder-input" type="file" webkitdirectory multiple hidden />
+
+          <button id="render-mode-btn" class="tool-btn tool-btn--compact" type="button" title="Toggle live Cinematic shaders (shadows, bloom, ACES tone mapping, color grading)">
+            Fast
+          </button>
+
+          <button id="export-png-btn" class="tool-btn tool-btn--compact" type="button" title="Render current frame with Cinematic shaders as PNG">
             PNG
           </button>
-          <button id="export-video-btn" class="tool-btn tool-btn--compact" type="button" title="Export full animation as WebM video">
+          <button id="export-png-seq-btn" class="tool-btn tool-btn--compact" type="button" title="Export lossless PNG frame sequence as ZIP">
+            PNG Sequence
+          </button>
+          <button id="export-video-btn" class="tool-btn tool-btn--compact" type="button" title="Export full animation with Cinematic shaders as WebM video">
             Export WebM
           </button>
         </div>
@@ -121,6 +159,12 @@
                 placeholder="namespace:block_id"
                 aria-label="Custom namespaced block ID"
               />
+              <input
+                id="custom-block-props-input"
+                type="text"
+                placeholder='{"axis":"x"} (optional)'
+                aria-label="Optional block state properties as JSON"
+              />
               <button type="submit" class="small-btn">Use</button>
             </form>
             <div id="custom-block-error" class="field-error" hidden></div>
@@ -155,6 +199,16 @@
               </div>
               <div class="walk-grid-2">
                 <label class="walk-field">
+                  <span class="walk-label">Cape</span>
+                  <select id="char-cape-select" class="easing-select" title="Cape or elytra on Steve">
+                    <option value="none" selected>None</option>
+                    <option value="cape">Cape</option>
+                    <option value="elytra">Elytra</option>
+                  </select>
+                </label>
+              </div>
+              <div class="walk-grid-2">
+                <label class="walk-field">
                   <span class="walk-label">Held Item</span>
                   <select id="char-item-select" class="easing-select">
                     <option value="none" selected>None</option>
@@ -175,11 +229,22 @@
                   <span class="walk-label">Companion</span>
                   <select id="companion-skin-select" class="easing-select">
                     <option value="none" selected>None</option>
-                    <option value="alex">Alex</option>
-                    <option value="zombie">Zombie</option>
-                    <option value="skeleton">Skeleton</option>
-                    <option value="creeper">Creeper</option>
-                    <option value="steve">Steve</option>
+                    <optgroup label="Steve Skins">
+                      <option value="alex">Alex</option>
+                      <option value="zombie">Zombie</option>
+                      <option value="skeleton">Skeleton</option>
+                      <option value="creeper">Creeper</option>
+                      <option value="steve">Steve</option>
+                    </optgroup>
+                    <optgroup label="Mobs">
+                      <option value="mob_creeper">Creeper Mob</option>
+                      <option value="mob_villager">Villager</option>
+                      <option value="mob_enderman">Enderman</option>
+                      <option value="mob_spider">Spider</option>
+                      <option value="mob_pig">Pig</option>
+                      <option value="mob_cow">Cow</option>
+                      <option value="mob_chicken">Chicken</option>
+                    </optgroup>
                   </select>
                 </label>
                 <label class="walk-field">
@@ -283,6 +348,44 @@
 
           <section class="inspector-section">
             <div class="section-header">
+              <h2>Physics &amp; Simulation</h2>
+            </div>
+            <div class="walk-form">
+              <button id="physics-bake-btn" class="small-btn small-btn--primary" type="button">
+                Bake Physics Walk
+              </button>
+              <div id="physics-bake-note" class="mode-note">
+                Uses Walk Animator From/To/Speed/Start Frame for deterministic 20 TPS physics.
+              </div>
+              <div class="walk-grid-2">
+                <label class="walk-field">
+                  <span class="walk-label">Fluid Ticks (game ticks, 20 TPS)</span>
+                  <input id="fluid-ticks-input" class="num-input" type="number" step="1" min="1" max="200" value="20" />
+                </label>
+                <button id="fluid-step-btn" class="small-btn small-btn--primary" type="button">
+                  Apply Fluid Sim
+                </button>
+              </div>
+              <div id="fluid-step-note" class="mode-note">
+                Simulates water and lava up to 200 game ticks.
+              </div>
+              <div class="walk-grid-2">
+                <label class="walk-field">
+                  <span class="walk-label">Redstone Ticks (0.1s each)</span>
+                  <input id="redstone-ticks-input" class="num-input" type="number" step="1" min="1" max="100" value="10" />
+                </label>
+                <button id="redstone-step-btn" class="small-btn small-btn--primary" type="button">
+                  Apply Redstone Sim
+                </button>
+              </div>
+              <div id="redstone-step-note" class="mode-note">
+                Simulates levers, buttons, torches, repeaters, pistons, lamps, doors, and TNT.
+              </div>
+            </div>
+          </section>
+
+          <section class="inspector-section">
+            <div class="section-header">
               <h2>Selection</h2>
               <div class="quick-select-btns">
                 <button id="select-steve-root-btn" class="small-btn" type="button">Steve Root</button>
@@ -329,6 +432,29 @@
               </button>
             </div>
           </div>
+        </div>
+
+        <div id="audio-track-bar" class="audio-track-bar">
+          <button id="audio-upload-btn" class="small-btn" type="button" title="Import WAV or MP3 audio track">
+            Import Audio
+          </button>
+          <input
+            id="audio-file-input"
+            type="file"
+            accept="audio/wav,audio/mpeg,audio/mp3,.wav,.mp3"
+            hidden
+          />
+          <span id="audio-track-label" class="audio-track-label">No audio track</span>
+          <canvas
+            id="audio-waveform"
+            class="audio-waveform"
+            width="480"
+            height="44"
+            aria-label="Audio waveform"
+          ></canvas>
+          <button id="audio-clear-btn" class="small-btn" type="button" title="Remove audio track" hidden>
+            Clear
+          </button>
         </div>
 
         <div id="timeline-container" class="timeline-container"></div>

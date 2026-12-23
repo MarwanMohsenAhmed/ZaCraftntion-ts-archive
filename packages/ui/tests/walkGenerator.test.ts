@@ -168,6 +168,16 @@ describe("buildWalkAnimationOp", () => {
       }).ok,
     ).toBe(false);
 
+    const tooSlow = buildWalkAnimationOp(scene, {
+      from: [0, 0, 0],
+      to: [5, 0, 0],
+      speed: 0.05,
+      startFrame: 0,
+      action: "none",
+    });
+    expect(tooSlow.ok).toBe(false);
+    if (!tooSlow.ok) expect(tooSlow.error).toContain("0.1");
+
     const clamped = buildWalkAnimationOp(scene, {
       from: [0, 0, 0],
       to: [0, 0, 20],
@@ -212,5 +222,88 @@ describe("buildWalkAnimationOp", () => {
     const endEval = evaluateScene(applied.scene, 96);
     expect(endEval.rig.root.localPosition[0]).toBeCloseTo(4, 2);
     expect(endEval.rig.root.localPosition[2]).toBeCloseTo(4, 2);
+
+    // Segment 1 (frames 0-48) faces +Z (yaw 0) through the corner; the turn to +X
+    // (yaw 90) happens just after the corner instead of drifting diagonally early.
+    expect(evaluateScene(applied.scene, 24).rig.root.localRotationDeg[1]).toBeCloseTo(0, 4);
+    expect(evaluateScene(applied.scene, 48).rig.root.localRotationDeg[1]).toBeCloseTo(0, 4);
+    expect(evaluateScene(applied.scene, 49).rig.root.localRotationDeg[1]).toBeCloseTo(90, 4);
+    expect(evaluateScene(applied.scene, 72).rig.root.localRotationDeg[1]).toBeCloseTo(90, 4);
+  });
+
+  it("unwraps multi-segment yaw across the +180 branch using the shortest turn", () => {
+    const scene = createDefaultScene({ fps: 24, durationFrames: 300 });
+    const res = buildMultiSegmentWalkOp(
+      scene,
+      [
+        [0, 0, 0],
+        [1, 0, -6],
+        [0, 0, -12],
+      ],
+      {
+        speed: 2,
+        startFrame: 0,
+        action: "none",
+      },
+    );
+
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+
+    // Each segment is ~sqrt(37) blocks, so 73 frames at 2 blocks/sec and 24 fps.
+    expect(res.summary.endFrame).toBe(146);
+    expect(res.summary.yawDeg).toBeCloseTo(-170.5, 1);
+
+    const applied = applyOp(scene, res.op);
+    expect(applied.ok).toBe(true);
+    if (!applied.ok) return;
+
+    expect(evaluateScene(applied.scene, 36).rig.root.localRotationDeg[1]).toBeCloseTo(170.5, 1);
+    expect(evaluateScene(applied.scene, 73).rig.root.localRotationDeg[1]).toBeCloseTo(170.5, 1);
+    // Turn from ~+170.5 to ~-170.5 takes the +19 deg shortcut to ~+189.5, not -341 deg.
+    expect(evaluateScene(applied.scene, 74).rig.root.localRotationDeg[1]).toBeCloseTo(189.5, 1);
+    expect(evaluateScene(applied.scene, 146).rig.root.localRotationDeg[1]).toBeCloseTo(189.5, 1);
+
+    const yaws = res.op.ops
+      .filter(
+        (op): op is Extract<typeof op, { type: "kf.set" }> =>
+          op.type === "kf.set" && op.targetPath === "steve.root.rot",
+      )
+      .sort((a, b) => a.frame - b.frame)
+      .map((op) => op.value[1]!);
+    for (let i = 1; i < yaws.length; i++) {
+      expect(Math.abs(yaws[i]! - yaws[i - 1]!)).toBeLessThanOrEqual(180 + 1e-6);
+    }
+  });
+
+  it("unwraps multi-segment yaw across the -180 branch using the shortest turn", () => {
+    const scene = createDefaultScene({ fps: 24, durationFrames: 300 });
+    const res = buildMultiSegmentWalkOp(
+      scene,
+      [
+        [0, 0, 0],
+        [-1, 0, -6],
+        [0, 0, -12],
+      ],
+      {
+        speed: 2,
+        startFrame: 0,
+        action: "none",
+      },
+    );
+
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+
+    expect(res.summary.endFrame).toBe(146);
+    expect(res.summary.yawDeg).toBeCloseTo(170.5, 1);
+
+    const applied = applyOp(scene, res.op);
+    expect(applied.ok).toBe(true);
+    if (!applied.ok) return;
+
+    expect(evaluateScene(applied.scene, 73).rig.root.localRotationDeg[1]).toBeCloseTo(-170.5, 1);
+    expect(evaluateScene(applied.scene, 74).rig.root.localRotationDeg[1]).toBeCloseTo(-189.5, 1);
+    expect(evaluateScene(applied.scene, 146).rig.root.localRotationDeg[1]).toBeCloseTo(-189.5, 1);
   });
 });

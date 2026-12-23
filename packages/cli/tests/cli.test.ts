@@ -455,4 +455,104 @@ describe("mc-anim CLI integration", () => {
       expect(readSceneRaw(scenePath).equals(pristineBytes), `File mutated on ${tc.label}`).toBe(true);
     }
   });
+
+  it("11. block set/fill --props creates distinct palette entries, echoes props, and rejects invalid props without modifying files", () => {
+    const scenePath = join(workDir, "props-scene.json");
+    expect(runCli(["scene", "init", scenePath], workDir).status).toBe(0);
+
+    const setPropsX = runCli(
+      ["block", "set", scenePath, "0", "0", "0", "minecraft:stone", "--props", '{"axis":"x"}', "--json"],
+      workDir,
+    );
+    expect(setPropsX.status).toBe(0);
+    const setPropsXJson = parseJsonStdout<{ props?: Record<string, string> }>(setPropsX);
+    expect(setPropsXJson.props).toEqual({ axis: "x" });
+
+    const setPlain = runCli(
+      ["block", "set", scenePath, "1", "0", "0", "minecraft:stone", "--json"],
+      workDir,
+    );
+    expect(setPlain.status).toBe(0);
+    expect(parseJsonStdout(setPlain)["props"]).toBeUndefined();
+
+    const setPropsY = runCli(
+      ["block", "set", scenePath, "2", "0", "0", "minecraft:stone", "--props", '{"axis":"y"}', "--json"],
+      workDir,
+    );
+    expect(setPropsY.status).toBe(0);
+
+    const fillProps = runCli(
+      [
+        "block",
+        "fill",
+        scenePath,
+        "10",
+        "0",
+        "10",
+        "10",
+        "0",
+        "10",
+        "minecraft:oak_log",
+        "--props",
+        '{"axis":"z"}',
+        "--json",
+      ],
+      workDir,
+    );
+    expect(fillProps.status).toBe(0);
+    const fillPropsJson = parseJsonStdout<{ props?: Record<string, string> }>(fillProps);
+    expect(fillPropsJson.props).toEqual({ axis: "z" });
+
+    const scene = readSceneJson(scenePath);
+    const stoneEntries = scene.world.palette.filter((entry) => entry.id === "minecraft:stone");
+    expect(stoneEntries).toHaveLength(3);
+    expect(stoneEntries.map((entry) => entry.props)).toEqual([
+      { axis: "x" },
+      undefined,
+      { axis: "y" },
+    ]);
+
+    const stoneBlocks = scene.world.storage.blocks
+      .filter((tuple) => scene.world.palette[tuple[3]]?.id === "minecraft:stone")
+      .map((tuple) => tuple[3]);
+    expect(new Set(stoneBlocks).size).toBe(3);
+
+    const logEntry = scene.world.palette.find((entry) => entry.id === "minecraft:oak_log");
+    expect(logEntry?.props).toEqual({ axis: "z" });
+
+    const beforeInvalidBytes = readSceneRaw(scenePath);
+    const invalidProps = ["not json", "[1]", '{"a":1}', "null"];
+    for (const rawProps of invalidProps) {
+      for (const subcommand of ["set", "fill"] as const) {
+        const args =
+          subcommand === "set"
+            ? ["block", "set", scenePath, "5", "5", "5", "minecraft:dirt", "--props", rawProps]
+            : [
+                "block",
+                "fill",
+                scenePath,
+                "5",
+                "5",
+                "5",
+                "6",
+                "5",
+                "6",
+                "minecraft:dirt",
+                "--props",
+                rawProps,
+              ];
+        const res = runCli(args, workDir);
+        expect(res.status, `${subcommand} should reject --props ${rawProps}`).not.toBe(0);
+        expect(res.stderr.trim().length).toBeGreaterThan(0);
+        expect(readSceneRaw(scenePath).equals(beforeInvalidBytes), `File mutated on --props ${rawProps}`).toBe(true);
+      }
+    }
+
+    const emptyProps = runCli(
+      ["block", "set", scenePath, "7", "0", "0", "minecraft:dirt", "--props", "{}", "--json"],
+      workDir,
+    );
+    expect(emptyProps.status).toBe(0);
+    expect(readSceneJson(scenePath).world.palette.some((entry) => entry.id === "minecraft:dirt")).toBe(true);
+  });
 });

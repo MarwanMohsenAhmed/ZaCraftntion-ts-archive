@@ -9,6 +9,7 @@ export type SteveBodyPartId = Exclude<RigPartId, "root">;
 export interface BlockInstanceEntry {
   pos: Vec3;
   blockId: string;
+  props?: Readonly<Record<string, string>>;
 }
 
 export interface BlockPickHit {
@@ -18,6 +19,7 @@ export interface BlockPickHit {
   adjacentPos: Vec3;
   faceNormal: Vec3;
   blockId: string;
+  props?: Readonly<Record<string, string>>;
 }
 
 export interface StevePickHit {
@@ -29,7 +31,12 @@ export interface StevePickHit {
 export type PickResult = BlockPickHit | StevePickHit | null;
 
 export type EditorSelection =
-  | { kind: "block"; pos: Vec3; blockId: string }
+  | {
+      kind: "block";
+      pos: Vec3;
+      blockId: string;
+      props?: Readonly<Record<string, string>>;
+    }
   | { kind: "steve"; partId: RigPartId }
   | { kind: "camera" }
   | null;
@@ -107,6 +114,7 @@ export function resolveBlockInstanceHit(
     adjacentPos,
     faceNormal,
     blockId: entry.blockId,
+    ...(entry.props !== undefined ? { props: entry.props } : {}),
   };
 }
 

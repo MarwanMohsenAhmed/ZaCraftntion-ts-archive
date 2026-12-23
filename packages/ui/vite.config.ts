@@ -13,11 +13,22 @@ export default defineConfig({
       "/api": {
         target: BACKEND_ORIGIN,
         changeOrigin: true,
+        configure: (proxy) => {
+          // Backend enforces Origin === Host; the Vite dev page is on port 5173.
+          proxy.on("proxyReq", (proxyReq) => {
+            proxyReq.setHeader("origin", BACKEND_ORIGIN);
+          });
+        },
       },
       "/ws": {
         target: BACKEND_ORIGIN,
         ws: true,
         changeOrigin: true,
+        configure: (proxy) => {
+          proxy.on("proxyReqWs", (proxyReq) => {
+            proxyReq.setHeader("origin", BACKEND_ORIGIN);
+          });
+        },
       },
     },
   },

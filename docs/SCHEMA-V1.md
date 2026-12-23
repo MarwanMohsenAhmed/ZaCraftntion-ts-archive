@@ -9,7 +9,8 @@ This document defines the frozen `schemaVersion: 1` contract for `minecraft-anim
 - **Rotation order:** Intrinsic `YXZ` (`Ry * Rx * Rz`), Euler angles in **degrees**, matching Three.js `Euler(rx, ry, rz, 'YXZ')`.
 - **Matrices:** 4x4 column-major (`Mat4 = number[16]`). Columns 0–2 are X/Y/Z basis vectors; translation is at indices `12, 13, 14`.
 - **Camera basis:** OpenGL/WebGL convention; camera looks down local `-Z` (`forward = normalize(target - pos)`, `zAxis = -forward`). When `|dot(forward, [0, 1, 0])| > 1 - 1e-6`, `computeCameraMatrices` sets `usedVerticalFallback = true` and uses reference up `[0, 0, -1]` (looking down) or `[0, 0, 1]` (looking up).
-- **Timing:** Non-negative integer keyframe indices (`frame`) with fixed positive integer `fps`. `timeSeconds = frame / meta.fps`. `evaluateScene(scene, frame)` also accepts finite fractional frames for smooth scrubbing.
+- **Timing:** Safe-integer keyframe indices (`frame`, `Number.isSafeInteger`, `|n| <= 9007199254740991`) with fixed safe positive integer `fps`. `timeSeconds = frame / meta.fps`. `evaluateScene(scene, frame)` also accepts finite fractional frames for smooth scrubbing.
+- **Safe integers:** Every integer field and integer operation input (`fps`, `durationFrames`, block coordinates, `paletteIndex`, keyframe `frame`, `world.meta.originOffset`) must satisfy `Number.isSafeInteger` (`|n| <= 9007199254740991`). Values outside this range are rejected by `validateScene()` and by `applyOp()` operation validation. Error message text historically refers to "finite integers", but the underlying check is `Number.isSafeInteger`.
 
 ## 2. Top-Level `Scene` Structure
 
@@ -26,8 +27,8 @@ This document defines the frozen `schemaVersion: 1` contract for `minecraft-anim
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `fps` | `number` | Yes | Finite positive integer (`> 0`). Default helper: `30`. |
-| `durationFrames` | `number` | Yes | Finite positive integer (`> 0`). Default helper: `300`. |
+| `fps` | `number` | Yes | Safe positive integer (`Number.isSafeInteger`, `> 0`). Default helper: `30`. |
+| `durationFrames` | `number` | Yes | Safe positive integer (`Number.isSafeInteger`, `> 0`). Default helper: `300`. |
 | `coordSystem` | `"right-handed-y-up"` | Yes | Exact string. |
 | `rotationOrder` | `"YXZ"` | Yes | Exact string. |
 
@@ -35,19 +36,19 @@ This document defines the frozen `schemaVersion: 1` contract for `minecraft-anim
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `meta` | `WorldMeta` | Yes | `{ source: "manual", originOffset: [int, int, int] }`. |
+| `meta` | `WorldMeta` | Yes | `{ source: "manual", originOffset: [int, int, int] }` (safe integers). `originOffset` is **reserved/frozen v1 metadata**: validated and preserved through `validateScene`/`applyOp`/`cloneScene`, with no runtime transform semantics (evaluation does not apply it). |
 | `palette` | `PaletteEntry[]` | Yes | Non-empty array. `palette[0].id` **must** be `"minecraft:air"`. |
 | `storage` | `WorldStorageSparse` | Yes | `{ kind: "sparse", blocks: SparseBlock[] }`. |
 
 **`PaletteEntry`:**
 - `id` (`string`, required): Must match `/^[a-z0-9_.-]+:[a-z0-9_./-]+$/`.
-- `props` (`Record<string, string>`, optional): If present, must be a plain object whose own property values are all strings.
+- `props` (`Record<string, string>`, optional): If present, must be a plain object whose own property values are all strings. Supported end-to-end: CLI `block set/fill --props '<json>'`, the UI custom block props form, and deterministic props-aware renderer tint/picking/selection (distinct `(id, props)` pairs are distinct palette entries).
 - **Uniqueness:** Deduplicated via canonical key `getPaletteEntryKey(id, props)` where keys are sorted and omitted `props` is equivalent to `{}`.
 
 **`SparseBlock`:**
 - 4-element tuple `[x, y, z, paletteIndex]`.
-- `x`, `y`, `z`: finite signed integers (unbounded; unique across all blocks).
-- `paletteIndex`: finite integer in `[1, palette.length - 1]`. Index `0` (`minecraft:air`) is forbidden in sparse storage.
+- `x`, `y`, `z`: safe signed integers (`Number.isSafeInteger`, `|n| <= 9007199254740991`; unique across all blocks).
+- `paletteIndex`: safe integer in `[1, palette.length - 1]`. Index `0` (`minecraft:air`) is forbidden in sparse storage.
 
 ### 2.3 `camera` (`CameraDefaults`)
 
@@ -95,7 +96,7 @@ Rest pose: feet at `y = 0`, facing `+Z`, top of head at `y = 2.0`, virtual `root
 | `camera.fov` | `"number"` | Finite number in `[1, 179]` | `scene.camera.fov` |
 
 - Each `targetPath` may appear **at most once** in `tracks`.
-- Each track's `keyframes` must have finite integer `frame` in `[0, meta.durationFrames]`, strictly ascending and unique.
+- Each track's `keyframes` must have safe integer `frame` (`Number.isSafeInteger`) in `[0, meta.durationFrames]`, strictly ascending and unique.
 - **Sampling:** Clamped before first keyframe and after last keyframe (or if only 1 keyframe). Between consecutive keyframes `k0` and `k1`, interpolation uses `k0.easing` on `u = (frame - k0.frame) / (k1.frame - k0.frame)`.
 
 ### 4.2 Easing Modes (`applyEasing`)
@@ -128,8 +129,10 @@ All mutations are pure and immutable (`applyOp` validates input, deep-clones via
 | Missing required fields | Rejected with field-level `ValidationIssue` entries. |
 | Extra / unknown fields | **Accepted by `validateScene()`** on `root`, `meta`, `world`, `world.meta`, `world.palette[i]`, `world.storage`, `rig`, `rig.parts[i]`, `camera`, `tracks[i]`, and `tracks[i].keyframes[j]`. **Stripped by `cloneScene()`** during `applyOp()`. |
 | Block / track / keyframe count caps | No hard limit in `validateScene()`; `block.fill` caps single-operation volume at `65,536`. |
-| Palette props | Arbitrary string-to-string key/value pairs permitted. |
-| Compatibility policy | `schemaVersion: 1` is frozen. Breaking changes (renaming fields, changing rig geometry/order, changing rotation order or units, removing tracks/easings) require `schemaVersion: 2`. |
+| Integer fields / op inputs | Must satisfy `Number.isSafeInteger` (`|n| <= 9007199254740991`): `fps`, `durationFrames`, block coordinates, `paletteIndex`, keyframe `frame`, `world.meta.originOffset`, and `meta.set`/`block`/`kf` op integer inputs. `block.fill` also rejects volume `> 65,536`. |
+| `world.meta.originOffset` | Reserved/frozen v1 metadata: validated as a safe-integer `[x, y, z]` triple and preserved by round-trip/operations; no runtime transform effect. |
+| Palette props | Arbitrary string-to-string key/value pairs permitted; authored via CLI `--props` or UI custom props form; renderer tint and picking discriminate palette entries by `(id, props)` deterministically. |
+| Compatibility policy | `schemaVersion: 1` is frozen. Breaking changes (renaming fields, changing rig geometry/order, changing rotation order or units, removing tracks/easings) require `schemaVersion: 2`. Valid v1 scenes remain compatible except that integers outside the safe range (previously accepted) are now rejected. |
 
 ## 7. Minimal Valid & Invalid JSON Examples
 
@@ -167,7 +170,7 @@ All mutations are pure and immutable (`applyOp` validates input, deep-clones via
 
 ### Invalid Examples
 - **Unsupported `schemaVersion`:** `"schemaVersion": 2` -> `{ path: "schemaVersion", message: "must be 1" }`.
-- **Missing required field:** omit `meta.fps` -> `{ path: "meta.fps", message: "must be a finite positive integer" }`.
+- **Missing required field:** omit `meta.fps` -> `{ path: "meta.fps", message: "must be a finite positive integer" }` (validator message wording; the check is `Number.isSafeInteger`).
 - **Air block in sparse storage:** `[0, 0, 0, 0]` -> `{ path: "world.storage.blocks[0][3]", message: "paletteIndex 0 (minecraft:air) is not allowed in sparse blocks" }`.
 - **Degenerate camera:** `"pos": [1, 1, 1], "target": [1, 1, 1]` -> `{ path: "camera", message: "camera.pos and camera.target must be distinct (distance > 1e-6)" }`.
 - **Invalid FOV:** `"fov": 180` -> `{ path: "camera.fov", message: "must be a finite number in [1, 179]" }`.

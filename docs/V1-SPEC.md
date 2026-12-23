@@ -1,25 +1,30 @@
 # minecraft-animation-engine — Locked v1 Specification
 
+> **Parity addendum (post-v1, complete):** Minecraft parity phases 1–8 are implemented and documented in `README.md`, `docs/PARITY-REPORT.md`, and `docs/SCHEMA-V2.md`. Where this historical v1 specification lists items as deferred (schematic import, resource packs, multi-character serialized scenes), the parity addendum supersedes that status: Sponge `.schem`/structure `.nbt` import, resource packs (presets + zip/folder + `.mcmeta` animation), and a `schemaVersion 2` multi-entity schema (core/CLI only; the browser renderer still consumes v1) are implemented. Still deferred: Blender export (glTF/USD/Python), full blockstate/model JSON geometry interpretation, Java resource-pack entity rendering, audio export in video, IK, Anvil/chunk world import & greedy meshing, Rust rewrite, package/GitHub publishing. The locked architectural decisions below remain unchanged; test counts quoted in older reports are superseded.
+
 ## 1. Locked Architectural Decisions
 
 - **v1/v1.1 Stack:** TypeScript (strict, ESM) + Three.js + Node.js + Local Browser GUI (Vite). Zero Rust in v1/v1.1; Rust is deferred to v2+ when triggered by full Minecraft world imports (Anvil `.mca` / chunks / greedy meshing) or native headless rendering.
-- **Source of Truth:** `packages/core` and `packages/cli` are the primary source of truth. All mutations flow through a unified `Operation` model (`applyOp`). The GUI is a client over the same operations.
-- **Live Reload:** `serve <file>` watches `scene.json` and pushes updates over WebSocket to the GUI, with atomic writes and `baseRevision` optimistic concurrency.
-- **v1 Scene Scope:** Small voxel world (sparse storage with namespaced `minecraft:*` palette and unbounded signed integer coordinates), single `steve_v1` 6-part FK rig, animated Steve and camera (`position + target + vertical fov`) via keyframe tracks.
+- **Source of Truth:** `packages/core` and `packages/cli` are the primary source of truth. All mutations flow through a unified `Operation` model (`applyOp`). The GUI is a client over the same operations; purely visual controls (atmosphere, skins/expressions/held items, companion, render mode) are client-side and are not persisted in the scene schema.
+- **Live Reload:** `serve <file>` watches `scene.json` and pushes updates over WebSocket to the GUI, with atomic writes and `baseRevision` optimistic concurrency. `serve` validates `Host`/`Origin` (native loopback/IP/explicit-bound-host allowlist) on HTTP and WebSocket requests, requires `Content-Type: application/json` and caps bodies at 1 MiB on `POST /api/ops`, and reconciles the on-disk file before each operation (external writes adopted with `409`; invalid/unreadable disk returns `409` until fixed).
+- **v1 Scene Scope:** Small voxel world (sparse storage with namespaced `minecraft:*` palette, optional string-to-string block-state props per palette entry, and safe-integer signed coordinates — `Number.isSafeInteger`, `|n| <= 9007199254740991`), single `steve_v1` 6-part FK rig, animated Steve and camera (`position + target + vertical fov`) via keyframe tracks. `world.meta.originOffset` is reserved/frozen v1 metadata validated and round-tripped but with no runtime transform effect.
 - **Geometric & Timing Conventions:** Right-handed Y-up, `1 unit = 1 block = 1 meter (16px)`, Euler rotations in degrees with intrinsic `YXZ` order (`Ry * Rx * Rz`), column-major `Mat4` (`number[16]`), integer keyframe indices (`frame`) with fixed `fps`.
-- **Deferred Scope:** Video/PNG export in v1.1; Blender export (glTF/USD/Python) and full Minecraft world import/chunks in v2+.
+- **Implemented Visual/Authoring Features (v1):** Procedural block texture atlas and character skins (with custom PNG skin upload), face expression overlays, voxel held items, client-side viewport companion, atmosphere presets (day/sunset/night/studio), Fast/Cinematic render modes, props-aware deterministic tint and picking, layered 1–4 `InstancedMesh` block rendering, multi-segment walk animator (shortest-arc yaw unwrap, 0.1 blocks/s minimum speed), PNG frame export, and WebM video export (WebCodecs VP8/VP9 with Cues seek index, exact `durationFrames` frames, cancel; MediaRecorder fallback real-time). Renderer/UI use `evaluateValidatedScene` after validating once per `setScene`. *(Parity extension: the live viewport now uses chunked 16³ face-culled meshes with per-layer shader materials instead of the layered `InstancedMesh` path; the layered logic remains for resource tests. See `docs/PARITY-REPORT.md`.)*
+- **Deferred Scope (Not Implemented):** Blender export (glTF/USD/Python), full blockstate/model JSON interpreted as geometry, Java resource-pack entity rendering, audio inside exported video (MP3 export), inverse kinematics (IK), Anvil/chunk world import & greedy meshing, Rust rewrite (v2+), and package/GitHub publishing. *(Superseded by parity: schematic `.schem`/`.nbt` import, resource packs, and multi-entity `schemaVersion 2` in core/CLI are now implemented; `schemaVersion 2` is not yet rendered by the browser UI.)*
 
 ## 2. Monorepo Package Boundaries
 
 1. `packages/core`: Pure TypeScript, zero runtime dependencies, zero imports from `three`, `fs`, Node built-ins, or DOM APIs.
-2. `packages/cli` (Phase 2): Depends only on `core`. File I/O (atomic write), CLI commands, and local `serve` daemon.
-3. `packages/renderer-three` (Phase 3): Depends on `core` and `three`. Stateless viewport adapter (`InstancedMesh`, Steve rig boxes, Editor/Scene camera toggle, raycast-to-op translation).
-4. `packages/ui` (Phase 3–4): Local browser editor (Vite) hosting viewport, custom timeline, inspector, block picker, and undo/redo via operations.
+2. `packages/cli` (Phase 2): Depends only on `core` (+ `ws` for `serve`). File I/O (atomic write), CLI commands, and local `serve` daemon.
+3. `packages/renderer-three` (Phase 3): Depends on `core` and `three`. Stateless viewport adapter (layered 1–4 `InstancedMesh`es, Steve rig boxes, procedural textures/skins/props, atmosphere & cinematic pipeline, Editor/Scene camera toggle, raycast-to-op translation).
+4. `packages/ui` (Phase 3–4): Local browser editor (Vite) hosting viewport, custom timeline, inspector, block picker, custom block props form, Walk Animator, export controls, and undo/redo via operations.
 
 ## 3. Phased Plan
 
 - **Phase 1 (Complete):** `packages/core` + adversarial unit & boundary test suite.
-- **Phase 2:** `packages/cli` standalone commands (`init`, `meta`, `block`, `kf`, `camera`, `apply`, `validate`, `eval`).
-- **Phase 3:** `serve` daemon + `packages/renderer-three` + read-only viewport & Live Reload.
-- **Phase 4:** Full interactive GUI editing via unified operations + custom timeline + undo/redo.
-- **Phase 5:** Round-trip hardening, WebGL memory leak verification, and `schemaVersion: 1` freeze for v1.1 export.
+- **Phase 2 (Complete):** `packages/cli` standalone commands (`init`, `meta`, `block`, `kf`, `camera`, `apply`, `validate`, `eval`; `block set/fill --props`).
+- **Phase 3 (Complete):** `serve` daemon + `packages/renderer-three` + viewport & Live Reload.
+- **Phase 4 (Complete):** Full interactive GUI editing via unified operations + custom timeline + undo/redo.
+- **Phase 5 (Complete):** Round-trip hardening, resource-logic verification, and `schemaVersion: 1` freeze.
+- **Post-Phase-5 Hardening (Complete):** Block-state props end-to-end, safe-integer validation, server security & pre-op disk reconciliation, `evaluateValidatedScene` fast path, incremental timeline playheads, multi-segment walk yaw unwrap, WebM export, and opt-in browser smoke test (`npm run test:browser`).
+- **Minecraft Parity Phases 1–8 (Complete, post-v1):** Chunked voxel meshing + block shapes + dual lighting + DDA/shape picking + incremental updates; character layers/slim/legacy skins/capes/elytra, mob rigs, `schemaVersion 2` entities (core/CLI); deterministic physics/fluids/redstone (core/CLI/UI); cinematic point lights/shadows/water/particles; schematic import, biomes, audio, PNG-sequence ZIP, MP4 export; resource packs with presets/zip/folder/animations/hot-swap. Full details: `README.md` and `docs/PARITY-REPORT.md`; v2 schema: `docs/SCHEMA-V2.md`.

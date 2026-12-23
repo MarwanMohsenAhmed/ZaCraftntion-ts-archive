@@ -31,6 +31,8 @@ export interface TimelineView {
     activeTrack: TrackTargetPath,
     selectedKeyframe: SelectedKeyframeRef | null,
   ): void;
+  /** Moves playheads in place without rebuilding timeline rows/keyframes. */
+  setFrame(frame: number): void;
   setZoom(zoom: number): number;
   getZoom(): number;
 }
@@ -49,10 +51,14 @@ export function createTimelineView(
     targetPath: TrackTargetPath;
     fromFrame: number;
     previewFrame: number;
-    laneEl: HTMLElement;
+    /** Lane geometry captured at pointerdown; DOM re-renders must not invalidate drag math. */
+    laneLeft: number;
+    laneWidth: number;
   } | null = null;
   let scrubbingRuler = false;
   let rulerLaneEl: HTMLElement | null = null;
+  let playheadEls: HTMLElement[] = [];
+  let lastLaneWidth = 200;
 
   function getViewport(laneWidthPx: number): TimelineViewport {
     return {
@@ -73,6 +79,8 @@ export function createTimelineView(
 
   function renderInternal(): void {
     const laneWidth = Math.max(200, container.clientWidth - 130);
+    lastLaneWidth = laneWidth;
+    playheadEls = [];
     const vp = getViewport(laneWidth);
     const playheadX = frameToX(lastFrame, vp);
 
@@ -109,6 +117,7 @@ export function createTimelineView(
     rulerPlayhead.className = "tl-playhead";
     rulerPlayhead.style.left = `${playheadX}px`;
     rulerLane.appendChild(rulerPlayhead);
+    playheadEls.push(rulerPlayhead);
 
     rulerLane.addEventListener("pointerdown", (e: PointerEvent) => {
       if (e.button !== 0 || lastScene === null) return;
@@ -167,6 +176,7 @@ export function createTimelineView(
       playheadLine.className = "tl-playhead";
       playheadLine.style.left = `${playheadX}px`;
       laneEl.appendChild(playheadLine);
+      playheadEls.push(playheadLine);
 
       const track = lastScene?.tracks.find((t) => t.targetPath === rowDef.targetPath);
       if (track !== undefined) {
@@ -183,15 +193,18 @@ export function createTimelineView(
           kfEl.addEventListener("pointerdown", (e: PointerEvent) => {
             if (e.button !== 0) return;
             e.stopPropagation();
-            callbacks.onSelectTrack(rowDef.targetPath);
-            callbacks.onSelectKeyframe({ targetPath: rowDef.targetPath, frame: kf.frame });
-            callbacks.onScrubFrame(kf.frame);
+            if (lastScene === null) return;
+            const rect = laneEl.getBoundingClientRect();
             draggingKf = {
               targetPath: rowDef.targetPath,
               fromFrame: kf.frame,
               previewFrame: kf.frame,
-              laneEl,
+              laneLeft: rect.left,
+              laneWidth: rect.width,
             };
+            callbacks.onSelectTrack(rowDef.targetPath);
+            callbacks.onSelectKeyframe({ targetPath: rowDef.targetPath, frame: kf.frame });
+            callbacks.onScrubFrame(kf.frame);
           });
 
           laneEl.appendChild(kfEl);
@@ -223,8 +236,11 @@ export function createTimelineView(
     }
 
     if (draggingKf !== null && lastScene !== null) {
-      const rect = draggingKf.laneEl.getBoundingClientRect();
-      const nextFrame = xToFrame(e.clientX - rect.left, getViewport(rect.width), true);
+      const nextFrame = xToFrame(
+        e.clientX - draggingKf.laneLeft,
+        getViewport(draggingKf.laneWidth),
+        true,
+      );
       if (nextFrame !== draggingKf.previewFrame) {
         draggingKf.previewFrame = nextFrame;
         renderInternal();
@@ -246,6 +262,14 @@ export function createTimelineView(
     }
   });
 
+  window.addEventListener("pointercancel", () => {
+    scrubbingRuler = false;
+    if (draggingKf !== null) {
+      draggingKf = null;
+      renderInternal();
+    }
+  });
+
   return {
     render(scene, currentFrame, activeTrack, selectedKeyframe) {
       lastScene = scene;
@@ -253,6 +277,13 @@ export function createTimelineView(
       lastActiveTrack = activeTrack;
       lastSelectedKf = selectedKeyframe;
       renderInternal();
+    },
+    setFrame(frame) {
+      lastFrame = frame;
+      const playheadX = frameToX(frame, getViewport(lastLaneWidth));
+      for (const el of playheadEls) {
+        el.style.left = `${playheadX}px`;
+      }
     },
     setZoom(nextZoom: number): number {
       zoom = clampZoom(nextZoom);

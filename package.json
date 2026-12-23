@@ -20,7 +20,8 @@
     "demo:phase4": "node scripts/demo-phase4.mjs",
     "demo:phase5": "node scripts/demo-phase5.mjs",
     "samples": "node scripts/generate-samples.mjs",
-    "dev:ui": "npm --workspace=@minecraft-animation-engine/ui run dev"
+    "dev:ui": "npm --workspace=@minecraft-animation-engine/ui run dev",
+    "test:browser": "npm --workspace=@minecraft-animation-engine/cli run test:browser"
   },
   "devDependencies": {
     "@types/node": "^18.19.67",
