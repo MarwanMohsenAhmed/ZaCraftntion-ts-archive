@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "..",
+    "baseUrl": ".",
+    "paths": {
+      "@minecraft-animation-engine/core": ["../core/src/index.ts"]
+    }
+  }
+}

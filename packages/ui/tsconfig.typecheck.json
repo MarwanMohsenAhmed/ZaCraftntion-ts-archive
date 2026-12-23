@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@minecraft-animation-engine/core": ["../core/src/index.ts"],
+      "@minecraft-animation-engine/renderer-three": ["../renderer-three/src/index.ts"]
+    }
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "name": "minecraft-animation-engine",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/core",
+    "packages/cli",
+    "packages/renderer-three",
+    "packages/ui"
+  ],
+  "scripts": {
+    "typecheck": "npm --workspace=@minecraft-animation-engine/core run typecheck && npm --workspace=@minecraft-animation-engine/renderer-three run typecheck && npm --workspace=@minecraft-animation-engine/cli run typecheck && npm --workspace=@minecraft-animation-engine/ui run typecheck",
+    "build": "npm --workspace=@minecraft-animation-engine/core run build && npm --workspace=@minecraft-animation-engine/renderer-three run build && npm --workspace=@minecraft-animation-engine/ui run build && npm --workspace=@minecraft-animation-engine/cli run build",
+    "test": "npm --workspace=@minecraft-animation-engine/core run test && npm --workspace=@minecraft-animation-engine/renderer-three run test && npm --workspace=@minecraft-animation-engine/cli run test && npm --workspace=@minecraft-animation-engine/ui run test",
+    "verify": "npm run typecheck && npm run build && npm run test",
+    "cli": "node packages/cli/dist/bin.js",
+    "demo": "node scripts/demo-cli.mjs",
+    "demo:serve": "node scripts/demo-serve.mjs",
+    "demo:phase4": "node scripts/demo-phase4.mjs",
+    "demo:phase5": "node scripts/demo-phase5.mjs",
+    "samples": "node scripts/generate-samples.mjs",
+    "dev:ui": "npm --workspace=@minecraft-animation-engine/ui run dev"
+  },
+  "devDependencies": {
+    "@types/node": "^18.19.67",
+    "typescript": "^5.6.3",
+    "vitest": "^2.1.8"
+  }
+}

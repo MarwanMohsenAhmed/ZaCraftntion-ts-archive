@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Minecraft Animation Engine — Interactive Editor</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <header class="top-bar" aria-label="Editor toolbar">
+        <div class="top-bar__left">
+          <span class="app-brand">mc-anim</span>
+          <span class="divider" aria-hidden="true">/</span>
+          <span id="scene-filename" class="scene-filename" title="Active scene file">—</span>
+
+          <div class="tool-group" role="group" aria-label="Block editing tools">
+            <button id="tool-select-btn" class="tool-btn is-active" type="button" title="Select block or Steve part (1)">
+              Select <kbd>1</kbd>
+            </button>
+            <button id="tool-place-btn" class="tool-btn" type="button" title="Place block on clicked face or ground (2)">
+              Place <kbd>2</kbd>
+            </button>
+            <button id="tool-remove-btn" class="tool-btn" type="button" title="Remove clicked block (3, or Alt+Click)">
+              Remove <kbd>3</kbd>
+            </button>
+          </div>
+
+          <div class="history-group" role="group" aria-label="Undo and Redo">
+            <button id="undo-btn" class="tool-btn" type="button" disabled title="Undo (Ctrl+Z)">
+              Undo
+            </button>
+            <button id="redo-btn" class="tool-btn" type="button" disabled title="Redo (Ctrl+Shift+Z / Ctrl+Y)">
+              Redo
+            </button>
+          </div>
+
+          <select id="atmosphere-select" class="easing-select" title="Sky and lighting atmosphere" aria-label="Atmosphere preset">
+            <option value="day" selected>Day</option>
+            <option value="sunset">Sunset</option>
+            <option value="night">Night</option>
+            <option value="studio">Studio</option>
+          </select>
+
+          <button id="export-png-btn" class="tool-btn tool-btn--compact" type="button" title="Download current frame as PNG">
+            PNG
+          </button>
+          <button id="export-video-btn" class="tool-btn tool-btn--compact" type="button" title="Export full animation as WebM video">
+            Export WebM
+          </button>
+        </div>
+
+        <div class="top-bar__right">
+          <span id="pending-badge" class="pending-badge" hidden>Saving...</span>
+          <span id="reload-indicator" class="reload-indicator" role="status" aria-live="polite" hidden>
+            Live Reload
+          </span>
+          <span id="revision-badge" class="revision-badge" title="Current scene revision">
+            rev: —
+          </span>
+          <span id="status-pill" class="status-pill status-pill--disconnected" role="status" aria-live="polite">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="status-text">Disconnected</span>
+          </span>
+          <button id="toggle-inspector-btn" class="tool-btn tool-btn--compact" type="button" title="Toggle Inspector panel">
+            Inspector
+          </button>
+        </div>
+      </header>
+
+      <div class="workspace-main">
+        <main class="viewport-stage">
+          <div id="viewport-container" class="viewport-container" aria-label="3D scene viewport"></div>
+
+          <aside class="hud-overlay" aria-label="Renderer statistics">
+            <div class="hud-row">
+              <span class="hud-label">FPS</span>
+              <span id="hud-fps" class="hud-value">0</span>
+            </div>
+            <div class="hud-row">
+              <span class="hud-label">Blocks</span>
+              <span id="hud-blocks" class="hud-value">0</span>
+            </div>
+            <div class="hud-row">
+              <span class="hud-label">Draw calls</span>
+              <span id="hud-draw-calls" class="hud-value">0</span>
+            </div>
+            <div class="hud-row">
+              <span class="hud-label">Geometries</span>
+              <span id="hud-geometries" class="hud-value">0</span>
+            </div>
+          </aside>
+
+          <div class="viewport-hint" id="viewport-hint">
+            Orbit: drag · Select: click · Quick remove: Alt+Click
+          </div>
+
+          <div id="status-banner" class="status-banner" role="alert" aria-live="assertive" hidden>
+            <div class="status-banner__content">
+              <strong id="banner-title" class="status-banner__title">Notice</strong>
+              <span id="banner-message" class="status-banner__message"></span>
+              <ul id="banner-details" class="status-banner__details" hidden></ul>
+            </div>
+            <button id="banner-dismiss" class="status-banner__dismiss" type="button" aria-label="Dismiss message">
+              ×
+            </button>
+          </div>
+        </main>
+
+        <aside id="inspector-panel" class="inspector-panel" aria-label="Scene inspector">
+          <section class="inspector-section">
+            <div class="section-header">
+              <h2>Block Palette</h2>
+              <span id="active-block-label" class="mono-tag">minecraft:stone</span>
+            </div>
+            <div id="block-palette-grid" class="palette-grid"></div>
+            <form id="custom-block-form" class="custom-block-form">
+              <input
+                id="custom-block-input"
+                type="text"
+                placeholder="namespace:block_id"
+                aria-label="Custom namespaced block ID"
+              />
+              <button type="submit" class="small-btn">Use</button>
+            </form>
+            <div id="custom-block-error" class="field-error" hidden></div>
+          </section>
+
+          <section class="inspector-section">
+            <div class="section-header">
+              <h2>Character &amp; Props</h2>
+            </div>
+            <div class="walk-form">
+              <div class="walk-grid-2">
+                <label class="walk-field">
+                  <span class="walk-label">Skin</span>
+                  <select id="char-skin-select" class="easing-select">
+                    <option value="steve" selected>Steve</option>
+                    <option value="alex">Alex</option>
+                    <option value="zombie">Zombie</option>
+                    <option value="skeleton">Skeleton</option>
+                    <option value="creeper">Creeper</option>
+                  </select>
+                </label>
+                <label class="walk-field">
+                  <span class="walk-label">Expression</span>
+                  <select id="char-expression-select" class="easing-select">
+                    <option value="normal" selected>Normal</option>
+                    <option value="blink">Blink</option>
+                    <option value="happy">Happy</option>
+                    <option value="surprised">Surprised</option>
+                    <option value="angry">Angry</option>
+                  </select>
+                </label>
+              </div>
+              <div class="walk-grid-2">
+                <label class="walk-field">
+                  <span class="walk-label">Held Item</span>
+                  <select id="char-item-select" class="easing-select">
+                    <option value="none" selected>None</option>
+                    <option value="diamond_sword">Diamond Sword</option>
+                    <option value="iron_pickaxe">Iron Pickaxe</option>
+                    <option value="torch">Torch</option>
+                    <option value="grass_block">Grass Block</option>
+                  </select>
+                </label>
+                <label class="walk-field">
+                  <span class="walk-label">Custom PNG</span>
+                  <button id="char-upload-skin-btn" class="small-btn" type="button">Upload Skin</button>
+                  <input id="char-upload-skin-input" type="file" accept="image/png" hidden />
+                </label>
+              </div>
+              <div class="walk-grid-2">
+                <label class="walk-field">
+                  <span class="walk-label">Companion</span>
+                  <select id="companion-skin-select" class="easing-select">
+                    <option value="none" selected>None</option>
+                    <option value="alex">Alex</option>
+                    <option value="zombie">Zombie</option>
+                    <option value="skeleton">Skeleton</option>
+                    <option value="creeper">Creeper</option>
+                    <option value="steve">Steve</option>
+                  </select>
+                </label>
+                <label class="walk-field">
+                  <span class="walk-label">Comp. Item</span>
+                  <select id="companion-item-select" class="easing-select">
+                    <option value="none" selected>None</option>
+                    <option value="diamond_sword">Diamond Sword</option>
+                    <option value="iron_pickaxe">Iron Pickaxe</option>
+                    <option value="torch">Torch</option>
+                  </select>
+                </label>
+              </div>
+              <div id="companion-pos-row" class="walk-xyz-row" hidden>
+                <input id="companion-x" class="num-input" type="number" step="0.5" value="2" title="Companion X" aria-label="Companion X" />
+                <input id="companion-z" class="num-input" type="number" step="0.5" value="2" title="Companion Z" aria-label="Companion Z" />
+                <input id="companion-yaw" class="num-input" type="number" step="15" value="-30" title="Companion Yaw°" aria-label="Companion Yaw" />
+              </div>
+            </div>
+          </section>
+
+          <section class="inspector-section">
+            <div class="section-header">
+              <h2>Walk Animator</h2>
+              <div class="quick-select-btns">
+                <button id="walk-pick-path-btn" class="small-btn" type="button" title="Click blocks in viewport to add walk waypoints">
+                  Pick Path
+                </button>
+                <button id="walk-clear-path-btn" class="small-btn" type="button" hidden title="Clear picked waypoints">
+                  Clear
+                </button>
+                <button id="walk-from-current-btn" class="small-btn" type="button" title="Copy Steve's current position into From">
+                  From Steve
+                </button>
+              </div>
+            </div>
+            <div class="walk-form">
+              <div class="walk-coord-group">
+                <span class="walk-label">From (X, Y, Z)</span>
+                <div class="walk-xyz-row">
+                  <input id="walk-from-x" class="num-input" type="number" step="0.5" value="0" aria-label="Walk start X" />
+                  <input id="walk-from-y" class="num-input" type="number" step="0.5" value="0" aria-label="Walk start Y" />
+                  <input id="walk-from-z" class="num-input" type="number" step="0.5" value="0" aria-label="Walk start Z" />
+                </div>
+              </div>
+              <div class="walk-coord-group">
+                <span class="walk-label">To (X, Y, Z)</span>
+                <div class="walk-xyz-row">
+                  <input id="walk-to-x" class="num-input" type="number" step="0.5" value="0" aria-label="Walk end X" />
+                  <input id="walk-to-y" class="num-input" type="number" step="0.5" value="0" aria-label="Walk end Y" />
+                  <input id="walk-to-z" class="num-input" type="number" step="0.5" value="5" aria-label="Walk end Z" />
+                </div>
+              </div>
+              <div class="walk-grid-2">
+                <label class="walk-field">
+                  <span class="walk-label">Speed (blk/s)</span>
+                  <input id="walk-speed" class="num-input" type="number" step="0.2" min="0.2" max="20" value="2.2" />
+                </label>
+                <label class="walk-field">
+                  <span class="walk-label">Start Frame</span>
+                  <input id="walk-start-frame" class="num-input" type="number" step="1" min="0" value="0" />
+                </label>
+              </div>
+              <label class="walk-field">
+                <span class="walk-label">Action While Walking</span>
+                <select id="walk-action" class="easing-select">
+                  <option value="none">Default Walk</option>
+                  <option value="wave">Wave Right Arm</option>
+                  <option value="lookAround">Look Around</option>
+                  <option value="carry">Carry Item</option>
+                  <option value="cheer">Cheer (Both Arms)</option>
+                  <option value="custom">Custom Pose Angles</option>
+                </select>
+              </label>
+              <div id="walk-custom-fields" class="walk-custom-box" hidden>
+                <div class="walk-grid-2">
+                  <label class="walk-field">
+                    <span class="walk-label">R.Arm X°</span>
+                    <input id="walk-custom-rarm-x" class="num-input" type="number" step="5" value="-75" />
+                  </label>
+                  <label class="walk-field">
+                    <span class="walk-label">R.Arm Z°</span>
+                    <input id="walk-custom-rarm-z" class="num-input" type="number" step="5" value="10" />
+                  </label>
+                  <label class="walk-field">
+                    <span class="walk-label">L.Arm X°</span>
+                    <input id="walk-custom-larm-x" class="num-input" type="number" step="5" value="0" />
+                  </label>
+                  <label class="walk-field">
+                    <span class="walk-label">Head Yaw°</span>
+                    <input id="walk-custom-head-yaw" class="num-input" type="number" step="5" value="15" />
+                  </label>
+                </div>
+              </div>
+              <div id="walk-preview-text" class="mode-note">Ready — pick points, speed, and action.</div>
+              <div id="walk-error" class="field-error" hidden></div>
+              <button id="walk-generate-btn" class="small-btn small-btn--primary" type="button">
+                Generate Walk Keyframes
+              </button>
+            </div>
+          </section>
+
+          <section class="inspector-section">
+            <div class="section-header">
+              <h2>Selection</h2>
+              <div class="quick-select-btns">
+                <button id="select-steve-root-btn" class="small-btn" type="button">Steve Root</button>
+                <button id="select-camera-btn" class="small-btn" type="button">Camera</button>
+              </div>
+            </div>
+            <div id="inspector-body" class="inspector-body">
+              <p class="muted-note">Click a block or Steve part in the viewport, or choose Steve Root / Camera above.</p>
+            </div>
+          </section>
+        </aside>
+      </div>
+
+      <section class="timeline-dock" aria-label="Animation timeline and playback">
+        <div class="timeline-toolbar">
+          <div class="timeline-toolbar__left">
+            <button id="play-pause-btn" class="control-btn control-btn--primary" type="button" aria-pressed="false" disabled>
+              Play
+            </button>
+            <input id="frame-slider" class="frame-slider" type="range" min="0" max="0" step="1" value="0" aria-label="Frame scrubber" disabled />
+            <span id="frame-counter" class="frame-counter">Frame 0 / 0</span>
+            <span id="time-counter" class="time-counter">0.00s</span>
+          </div>
+
+          <div class="timeline-toolbar__right">
+            <span id="timeline-kf-info" class="kf-info-chip">No keyframe selected</span>
+            <button id="tl-add-kf-btn" class="small-btn" type="button" disabled title="Add keyframe at playhead for active target">
+              + Keyframe
+            </button>
+            <button id="tl-del-kf-btn" class="small-btn small-btn--danger" type="button" disabled title="Delete selected keyframe (Delete)">
+              Delete KF
+            </button>
+            <div class="zoom-group" role="group" aria-label="Timeline zoom">
+              <button id="tl-zoom-out-btn" class="small-btn" type="button" title="Zoom out timeline">-</button>
+              <span id="tl-zoom-label" class="zoom-label">1.0x</span>
+              <button id="tl-zoom-in-btn" class="small-btn" type="button" title="Zoom in timeline">+</button>
+            </div>
+            <div class="camera-toggle" role="group" aria-label="Camera mode">
+              <button id="cam-editor-btn" class="toggle-btn is-active" type="button" aria-pressed="true" disabled>
+                Editor
+              </button>
+              <button id="cam-scene-btn" class="toggle-btn" type="button" aria-pressed="false" disabled>
+                Scene
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div id="timeline-container" class="timeline-container"></div>
+      </section>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

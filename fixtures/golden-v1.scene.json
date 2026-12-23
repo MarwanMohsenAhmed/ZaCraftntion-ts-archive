@@ -1,0 +1,89 @@
+{
+  "schemaVersion": 1,
+  "meta": {
+    "fps": 24,
+    "durationFrames": 48,
+    "coordSystem": "right-handed-y-up",
+    "rotationOrder": "YXZ"
+  },
+  "world": {
+    "meta": {
+      "source": "manual",
+      "originOffset": [0, 0, 0]
+    },
+    "palette": [
+      { "id": "minecraft:air" },
+      { "id": "minecraft:grass_block" },
+      { "id": "minecraft:oak_planks", "props": { "variant": "planks" } }
+    ],
+    "storage": {
+      "kind": "sparse",
+      "blocks": [
+        [0, -1, 0, 1],
+        [1, -1, 0, 1],
+        [-1, -1, 0, 1],
+        [0, 0, -2, 2]
+      ]
+    }
+  },
+  "rig": {
+    "type": "steve_v1",
+    "parts": [
+      { "id": "root", "parentId": null, "size": [0, 0, 0], "pivot": [0, 0.75, 0], "meshOffset": [0, 0, 0] },
+      { "id": "torso", "parentId": "root", "size": [0.5, 0.75, 0.25], "pivot": [0, 0, 0], "meshOffset": [0, 0.375, 0] },
+      { "id": "head", "parentId": "torso", "size": [0.5, 0.5, 0.5], "pivot": [0, 0.75, 0], "meshOffset": [0, 0.25, 0] },
+      { "id": "leftArm", "parentId": "torso", "size": [0.25, 0.75, 0.25], "pivot": [0.375, 0.625, 0], "meshOffset": [0, -0.25, 0] },
+      { "id": "rightArm", "parentId": "torso", "size": [0.25, 0.75, 0.25], "pivot": [-0.375, 0.625, 0], "meshOffset": [0, -0.25, 0] },
+      { "id": "leftLeg", "parentId": "root", "size": [0.25, 0.75, 0.25], "pivot": [0.125, 0, 0], "meshOffset": [0, -0.375, 0] },
+      { "id": "rightLeg", "parentId": "root", "size": [0.25, 0.75, 0.25], "pivot": [-0.125, 0, 0], "meshOffset": [0, -0.375, 0] }
+    ]
+  },
+  "camera": {
+    "pos": [4, 2.5, 6],
+    "target": [0, 1, 0],
+    "fov": 50
+  },
+  "tracks": [
+    {
+      "targetPath": "steve.root.pos",
+      "valueType": "vec3",
+      "keyframes": [
+        { "frame": 0, "value": [0, 0, 0], "easing": "linear" },
+        { "frame": 24, "value": [2, 0.5, -1], "easing": "easeOut" },
+        { "frame": 48, "value": [2, 0, -1], "easing": "step" }
+      ]
+    },
+    {
+      "targetPath": "steve.head.rot",
+      "valueType": "vec3",
+      "keyframes": [
+        { "frame": 0, "value": [0, 0, 0], "easing": "easeInOut" },
+        { "frame": 24, "value": [0, 90, 0], "easing": "step" }
+      ]
+    },
+    {
+      "targetPath": "steve.leftArm.rot",
+      "valueType": "vec3",
+      "keyframes": [
+        { "frame": 0, "value": [0, 0, 0], "easing": "easeIn" },
+        { "frame": 24, "value": [-60, 0, 0], "easing": "linear" }
+      ]
+    },
+    {
+      "targetPath": "camera.pos",
+      "valueType": "vec3",
+      "keyframes": [
+        { "frame": 0, "value": [4, 2.5, 6], "easing": "linear" },
+        { "frame": 48, "value": [0, 4, 8], "easing": "linear" }
+      ]
+    },
+    {
+      "targetPath": "camera.fov",
+      "valueType": "number",
+      "keyframes": [
+        { "frame": 0, "value": 50, "easing": "easeInOut" },
+        { "frame": 48, "value": 34, "easing": "linear" }
+      ]
+    }
+  ]
+}
