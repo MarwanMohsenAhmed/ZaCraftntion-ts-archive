@@ -244,3 +244,25 @@ export {
   type ResourcePackPreset,
   type RuntimeAtlas,
 } from "./resourcePack.js";
+
+export {
+  ATLAS256_CAPACITY,
+  ATLAS256_COLS,
+  ATLAS256_HEIGHT,
+  ATLAS256_ROWS,
+  ATLAS256_TILE_SIZE,
+  ATLAS256_WIDTH,
+  EXTENDED_TILE_MAP,
+  generateBlockAtlas256Pixels,
+  getAtlas256TileUv,
+} from "./blockAtlas256.js";
+
+export {
+  MeshScheduler,
+  meshSection,
+  type MeshJob,
+  type SectionLayerMeshBuffers,
+  type SectionMeshOutput,
+} from "./sectionMesher.js";
+
+export * as THREE from "three";

@@ -1,3 +1,4 @@
+import { mountAppShell } from "./appShell.js";
 import {
   bakePhysicsToKeyframes,
   EASING_MODES,
@@ -2987,3 +2988,5 @@ renderBlockPalette();
 setTool("select");
 setCameraMode("editor");
 connectWebSocket();
+
+mountAppShell();

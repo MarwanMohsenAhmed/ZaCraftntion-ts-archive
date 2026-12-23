@@ -220,3 +220,5 @@ export {
   type RedstonePowerState,
   type RedstoneComponentKind,
 } from "./redstone.js";
+
+export * from "./world/index.js";

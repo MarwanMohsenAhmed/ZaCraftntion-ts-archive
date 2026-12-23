@@ -1,27 +1,22 @@
 {
   "name": "minecraft-animation-engine",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "workspaces": [
-    "packages/core",
-    "packages/cli",
-    "packages/renderer-three",
-    "packages/ui"
-  ],
+  "packageManager": "pnpm@9.15.9",
   "scripts": {
-    "typecheck": "npm --workspace=@minecraft-animation-engine/core run typecheck && npm --workspace=@minecraft-animation-engine/renderer-three run typecheck && npm --workspace=@minecraft-animation-engine/cli run typecheck && npm --workspace=@minecraft-animation-engine/ui run typecheck",
-    "build": "npm --workspace=@minecraft-animation-engine/core run build && npm --workspace=@minecraft-animation-engine/renderer-three run build && npm --workspace=@minecraft-animation-engine/ui run build && npm --workspace=@minecraft-animation-engine/cli run build",
-    "test": "npm --workspace=@minecraft-animation-engine/core run test && npm --workspace=@minecraft-animation-engine/renderer-three run test && npm --workspace=@minecraft-animation-engine/cli run test && npm --workspace=@minecraft-animation-engine/ui run test",
-    "verify": "npm run typecheck && npm run build && npm run test",
+    "typecheck": "pnpm --filter @minecraft-animation-engine/core run typecheck && pnpm --filter @minecraft-animation-engine/renderer-three run typecheck && pnpm --filter @minecraft-animation-engine/cli run typecheck && pnpm --filter @minecraft-animation-engine/ui run typecheck",
+    "build": "pnpm --filter @minecraft-animation-engine/core run build && pnpm --filter @minecraft-animation-engine/renderer-three run build && pnpm --filter @minecraft-animation-engine/ui run build && pnpm --filter @minecraft-animation-engine/cli run build",
+    "test": "pnpm --filter @minecraft-animation-engine/core run test && pnpm --filter @minecraft-animation-engine/renderer-three run test && pnpm --filter @minecraft-animation-engine/cli run test && pnpm --filter @minecraft-animation-engine/ui run test",
+    "verify": "pnpm run typecheck && pnpm run build && pnpm run test",
     "cli": "node packages/cli/dist/bin.js",
     "demo": "node scripts/demo-cli.mjs",
     "demo:serve": "node scripts/demo-serve.mjs",
     "demo:phase4": "node scripts/demo-phase4.mjs",
     "demo:phase5": "node scripts/demo-phase5.mjs",
     "samples": "node scripts/generate-samples.mjs",
-    "dev:ui": "npm --workspace=@minecraft-animation-engine/ui run dev",
-    "test:browser": "npm --workspace=@minecraft-animation-engine/cli run test:browser"
+    "dev:ui": "pnpm --filter @minecraft-animation-engine/ui run dev",
+    "test:browser": "pnpm --filter @minecraft-animation-engine/cli run test:browser"
   },
   "devDependencies": {
     "@types/node": "^18.19.67",

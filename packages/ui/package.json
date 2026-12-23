@@ -11,8 +11,8 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@minecraft-animation-engine/core": "0.1.0",
-    "@minecraft-animation-engine/renderer-three": "0.1.0"
+    "@minecraft-animation-engine/core": "workspace:*",
+    "@minecraft-animation-engine/renderer-three": "workspace:*"
   },
   "devDependencies": {
     "vite": "^5.4.10"

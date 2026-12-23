@@ -24,7 +24,7 @@
     "test:browser": "node scripts/browser-smoke.mjs"
   },
   "dependencies": {
-    "@minecraft-animation-engine/core": "0.1.0",
+    "@minecraft-animation-engine/core": "workspace:*",
     "ws": "^8.18.0"
   },
   "devDependencies": {

@@ -20,7 +20,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@minecraft-animation-engine/core": "0.1.0",
+    "@minecraft-animation-engine/core": "workspace:*",
     "fflate": "^0.8.4",
     "three": "^0.169.0"
   },
