@@ -215,6 +215,7 @@ export {
   type CameraMode,
   type CompanionOptions,
   type HoverPreviewOptions,
+  type LivePlayerPose,
   type RendererStats,
   type ResourcePackInfo,
   type SceneRenderer,

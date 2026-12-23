@@ -146,10 +146,22 @@ export interface ResourcePackInfo {
   animationCount: number;
 }
 
+export interface LivePlayerPose {
+  pos: Vec3;
+  yawDeg: number;
+  pitchDeg: number;
+  eyeHeight: number;
+  view: "firstPerson" | "thirdPerson";
+  legSwingDeg: number;
+  armSwingDeg: number;
+  headPitchDeg: number;
+}
+
 export interface SceneRenderer {
   setScene(scene: Scene): void;
   setFrame(frame: number): void;
   setCameraMode(mode: CameraMode): void;
+  setLivePlayerPose(pose: LivePlayerPose | null): void;
   pickAtClientPoint(clientX: number, clientY: number): PickResult;
   pickGroundPlane(clientX: number, clientY: number): Vec3 | null;
   setHoverPreview(options: HoverPreviewOptions): void;
@@ -714,6 +726,7 @@ export function createSceneRenderer(
   let currentScene: Scene | null = null;
   let currentSceneIsValid = false;
   let currentFrame = 0;
+  let livePlayerActive = false;
   let disposed = false;
   let currentBiome: BiomePreset = "plains";
 
@@ -1322,6 +1335,92 @@ export function createSceneRenderer(
     }
   }
 
+  function setLivePlayerPose(pose: LivePlayerPose | null): void {
+    if (disposed) return;
+    if (pose === null) {
+      if (livePlayerActive) {
+        livePlayerActive = false;
+        steveGroup.visible = true;
+        evaluateAndApply(currentFrame);
+      }
+      return;
+    }
+
+    livePlayerActive = true;
+    const yawRad = (pose.yawDeg * Math.PI) / 180;
+    const pitchRad = (pose.pitchDeg * Math.PI) / 180;
+
+    // Position the player rig using core's exact FK evaluator
+    if (currentScene !== null) {
+      const liveRigScene: Scene = {
+        ...currentScene,
+        tracks: [
+          {
+            targetPath: "steve.root.pos",
+            valueType: "vec3",
+            keyframes: [{ frame: 0, value: pose.pos, easing: "linear" }],
+          },
+          {
+            targetPath: "steve.root.rot",
+            valueType: "vec3",
+            keyframes: [{ frame: 0, value: [0, pose.yawDeg, 0], easing: "linear" }],
+          },
+          {
+            targetPath: "steve.head.rot",
+            valueType: "vec3",
+            keyframes: [{ frame: 0, value: [pose.headPitchDeg, 0, 0], easing: "linear" }],
+          },
+          {
+            targetPath: "steve.leftLeg.rot",
+            valueType: "vec3",
+            keyframes: [{ frame: 0, value: [pose.legSwingDeg, 0, 0], easing: "linear" }],
+          },
+          {
+            targetPath: "steve.rightLeg.rot",
+            valueType: "vec3",
+            keyframes: [{ frame: 0, value: [-pose.legSwingDeg, 0, 0], easing: "linear" }],
+          },
+          {
+            targetPath: "steve.leftArm.rot",
+            valueType: "vec3",
+            keyframes: [{ frame: 0, value: [-pose.armSwingDeg, 0, 0], easing: "linear" }],
+          },
+          {
+            targetPath: "steve.rightArm.rot",
+            valueType: "vec3",
+            keyframes: [{ frame: 0, value: [pose.armSwingDeg, 0, 0], easing: "linear" }],
+          },
+        ],
+      };
+      const evaluated = evaluateScene(liveRigScene, 0);
+      updateSteveFromEvaluated(steveGroup, evaluated.rig);
+      steveContactShadow.position.set(pose.pos[0], pose.pos[1] + 0.015, pose.pos[2]);
+    }
+
+    // Compute camera forward vector (+Z forward at yaw 0)
+    const lookX = Math.sin(yawRad) * Math.cos(pitchRad);
+    const lookY = Math.sin(pitchRad);
+    const lookZ = Math.cos(yawRad) * Math.cos(pitchRad);
+    const eyeX = pose.pos[0];
+    const eyeY = pose.pos[1] + pose.eyeHeight;
+    const eyeZ = pose.pos[2];
+
+    if (pose.view === "firstPerson") {
+      steveGroup.visible = false;
+      editorCamera.position.set(eyeX, eyeY, eyeZ);
+      editorCamera.lookAt(eyeX + lookX, eyeY + lookY, eyeZ + lookZ);
+    } else {
+      steveGroup.visible = true;
+      const dist = 4.2;
+      editorCamera.position.set(
+        eyeX - lookX * dist,
+        eyeY - lookY * dist + 0.9,
+        eyeZ - lookZ * dist,
+      );
+      editorCamera.lookAt(eyeX, eyeY - 0.15, eyeZ);
+    }
+  }
+
   function renderNow(): void {
     if (disposed) return;
     const timeSeconds = performance.now() / 1000;
@@ -1375,7 +1474,7 @@ export function createSceneRenderer(
     }
     rafId = requestAnimationFrame(renderLoop);
 
-    if (cameraMode === "editor") {
+    if (cameraMode === "editor" && !livePlayerActive) {
       controls.update();
     }
 
@@ -1496,6 +1595,7 @@ export function createSceneRenderer(
     setScene,
     setFrame,
     setCameraMode,
+    setLivePlayerPose,
     pickAtClientPoint,
     pickGroundPlane,
     setHoverPreview,

@@ -71,6 +71,10 @@ import {
   type WalkActionMode,
 } from "./editor/walkGenerator.js";
 import {
+  LivePlayController,
+  createEmptyInput,
+} from "./editor/playController.js";
+import {
   formatBakeSummary,
   formatSimSummary,
   parseSimulationTicks,
@@ -2805,6 +2809,177 @@ exportVideoBtn.addEventListener("click", () => {
   const scene = opClient.currentScene;
   if (!scene) return;
   void runVideoExport(scene);
+});
+
+// Live Minecraft Play / Walk Mode (WASD + Space jump/swim + Shift sneak + Ctrl sprint + F5 1st/3rd person)
+const playModeBtn = requireEl<HTMLButtonElement>("play-mode-btn");
+const playViewBtn = requireEl<HTMLButtonElement>("play-view-btn");
+const playRecBtn = requireEl<HTMLButtonElement>("play-rec-btn");
+
+let playController: LivePlayController | null = null;
+let playRafId: number | null = null;
+let playLastTime = 0;
+let playDragLook = false;
+let playLastMouseX = 0;
+let playLastMouseY = 0;
+const liveInput = createEmptyInput();
+
+function stopPlayMode(): void {
+  if (playController === null) return;
+  if (playRafId !== null) {
+    cancelAnimationFrame(playRafId);
+    playRafId = null;
+  }
+  if (document.pointerLockElement === canvas) {
+    document.exitPointerLock?.();
+  }
+  playController = null;
+  playDragLook = false;
+  Object.assign(liveInput, createEmptyInput());
+  renderer.setLivePlayerPose(null);
+  playModeBtn.classList.remove("is-active");
+  playModeBtn.textContent = "Walk Mode";
+  playViewBtn.hidden = true;
+  playRecBtn.hidden = true;
+  playRecBtn.classList.remove("is-active");
+  playRecBtn.textContent = "Rec Take";
+  viewportHintEl.textContent = "Orbit: drag · Select: click · Quick remove: Alt+Click";
+}
+
+function tickPlayMode(now: number): void {
+  if (playController === null) return;
+  const scene = opClient.currentScene;
+  if (!scene) {
+    stopPlayMode();
+    return;
+  }
+  const dt = Math.min(Math.max((now - playLastTime) / 1000, 0), 0.1);
+  playLastTime = now;
+  const { pose, events } = playController.step(dt, liveInput);
+  renderer.setLivePlayerPose(pose);
+
+  for (const ev of events) {
+    if (ev.type === "splash" || ev.type === "enterWater") {
+      renderer.spawnWaterSplash(ev.pos, Math.abs(ev.velocity[1]));
+    }
+  }
+
+  if (playController.isRecording()) {
+    playRecBtn.textContent = `Save (${playController.getSampleCount()})`;
+  }
+  playRafId = requestAnimationFrame(tickPlayMode);
+}
+
+function startPlayMode(): void {
+  const scene = opClient.currentScene;
+  if (!scene) return;
+  stopPlayback();
+  const startPos = getEvaluatedValueForTarget(scene, "steve.root.pos", currentFrame) as Vec3;
+  const startRot = getEvaluatedValueForTarget(scene, "steve.root.rot", currentFrame) as Vec3;
+  playController = new LivePlayController(scene, [startPos[0], startPos[1] + 0.05, startPos[2]], startRot[1] ?? 0);
+  playController.setView("thirdPerson");
+  setCameraMode("editor");
+
+  playModeBtn.classList.add("is-active");
+  playModeBtn.textContent = "Exit Walk";
+  playViewBtn.hidden = false;
+  playViewBtn.textContent = "3rd Person";
+  playRecBtn.hidden = false;
+  playRecBtn.textContent = "Rec Take";
+  viewportHintEl.textContent =
+    "WASD: Walk · Space: Jump/Swim · Shift: Sneak · Ctrl: Sprint · F5: 1st/3rd · Drag/Click: Look · Esc: Exit";
+
+  playLastTime = performance.now();
+  playRafId = requestAnimationFrame(tickPlayMode);
+}
+
+playModeBtn.addEventListener("click", () => {
+  if (playController !== null) stopPlayMode();
+  else startPlayMode();
+});
+
+playViewBtn.addEventListener("click", () => {
+  if (!playController) return;
+  const next = playController.toggleView();
+  playViewBtn.textContent = next === "firstPerson" ? "1st Person" : "3rd Person";
+});
+
+playRecBtn.addEventListener("click", () => {
+  const scene = opClient.currentScene;
+  if (!playController || !scene) return;
+  if (!playController.isRecording()) {
+    playController.startRecording();
+    playRecBtn.classList.add("is-active");
+    playRecBtn.textContent = "Save (0)";
+    return;
+  }
+  const op = playController.stopRecordingAndBuildOp(scene, Math.round(currentFrame));
+  playRecBtn.classList.remove("is-active");
+  playRecBtn.textContent = "Rec Take";
+  if (op) {
+    void opClient.enqueueOp("Record Live Walk", op);
+  }
+});
+
+// Keyboard & mouse-look bindings active only while Walk Mode is enabled
+window.addEventListener("keydown", (e: KeyboardEvent) => {
+  if (playController === null || isTypingTarget(e.target)) return;
+  const code = e.code;
+  if (code === "Escape") {
+    e.preventDefault();
+    stopPlayMode();
+    return;
+  }
+  if (code === "F5") {
+    e.preventDefault();
+    const next = playController.toggleView();
+    playViewBtn.textContent = next === "firstPerson" ? "1st Person" : "3rd Person";
+    return;
+  }
+  if (code === "KeyW" || code === "ArrowUp") liveInput.forward = true;
+  if (code === "KeyS" || code === "ArrowDown") liveInput.backward = true;
+  if (code === "KeyA" || code === "ArrowLeft") liveInput.left = true;
+  if (code === "KeyD" || code === "ArrowRight") liveInput.right = true;
+  if (code === "Space") {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    liveInput.jump = true;
+  }
+  if (code === "ShiftLeft" || code === "ShiftRight") liveInput.sneak = true;
+  if (code === "ControlLeft" || code === "ControlRight") liveInput.sprint = true;
+}, { capture: true });
+
+window.addEventListener("keyup", (e: KeyboardEvent) => {
+  const code = e.code;
+  if (code === "KeyW" || code === "ArrowUp") liveInput.forward = false;
+  if (code === "KeyS" || code === "ArrowDown") liveInput.backward = false;
+  if (code === "KeyA" || code === "ArrowLeft") liveInput.left = false;
+  if (code === "KeyD" || code === "ArrowRight") liveInput.right = false;
+  if (code === "Space") liveInput.jump = false;
+  if (code === "ShiftLeft" || code === "ShiftRight") liveInput.sneak = false;
+  if (code === "ControlLeft" || code === "ControlRight") liveInput.sprint = false;
+});
+
+canvas.addEventListener("pointerdown", (e: PointerEvent) => {
+  if (playController === null) return;
+  playDragLook = true;
+  playLastMouseX = e.clientX;
+  playLastMouseY = e.clientY;
+});
+
+window.addEventListener("pointermove", (e: PointerEvent) => {
+  if (playController === null) return;
+  if (document.pointerLockElement === canvas) {
+    playController.applyLookDelta(e.movementX, e.movementY);
+  } else if (playDragLook) {
+    playController.applyLookDelta(e.clientX - playLastMouseX, e.clientY - playLastMouseY);
+    playLastMouseX = e.clientX;
+    playLastMouseY = e.clientY;
+  }
+});
+
+window.addEventListener("pointerup", () => {
+  playDragLook = false;
 });
 
 // Boot
