@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseInitialMode } from "../src/appShell.js";
 import { PlayRuntime } from "../src/game/playRuntime.js";
+import { createChunkDirtyCallback } from "../src/game/gameApp.js";
 import { MemoryStorageBackend } from "../src/game/worldStorage.js";
 import { ReplayStudioController } from "../src/replay/replayStudioApp.js";
 
@@ -67,6 +68,40 @@ describe("Completion Pass — End-to-End Integration Wiring", () => {
     expect(rt.settings.fov).toBe(90);
     expect(await rt.saveWorldToStorage()).toBeGreaterThan(100);
     expect(await rt.loadWorldFromStorage()).toBe(true);
+  });
+
+  it("does not dereference GameApp.runtime during PlayRuntime bootstrap callbacks", () => {
+    // Regression: PlayRuntime generates spawn chunks inside its constructor and
+    // fires onChunkMeshDirty before GameApp assigns this.runtime. The old
+    // callback read this.runtime.world and Play hung at Building terrain 0/25.
+    const holder: { runtime?: PlayRuntime } = {};
+    const enqueued: string[] = [];
+    const onChunkMeshDirty = createChunkDirtyCallback(
+      () => holder.runtime,
+      (cx, cz) => {
+        // Mirror GameApp.enqueueChunkMesh's runtime access.
+        expect(holder.runtime!.world.store.getChunk(cx, cz)).toBeTruthy();
+        enqueued.push(`${cx},${cz}`);
+      },
+    );
+
+    const rt = new PlayRuntime({
+      seed: 42,
+      creative: true,
+      renderDistance: 2,
+      storage: new MemoryStorageBackend(),
+      callbacks: { onChunkMeshDirty },
+    });
+    holder.runtime = rt;
+
+    expect(enqueued).toEqual([]);
+    const bootstrapDirty = rt.consumeDirtyChunks();
+    expect(bootstrapDirty.length).toBeGreaterThanOrEqual(25);
+    for (const key of bootstrapDirty) {
+      const [cx, cz] = key.split(",").map(Number) as [number, number];
+      onChunkMeshDirty(cx, cz, false);
+    }
+    expect(enqueued.length).toBe(bootstrapDirty.length);
   });
 
   it("flows Play -> Record -> .zcrep bytes -> Replay Studio load/scrub/step/spline/ZIP export", async () => {

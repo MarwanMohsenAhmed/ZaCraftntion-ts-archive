@@ -169,6 +169,7 @@ export class TitleScreen {
 
 export function createLoadingScreen(container: HTMLElement): {
   setProgress: (loaded: number, total: number, statusText: string) => void;
+  setError: (message: string, onBack: () => void) => void;
   remove: () => void;
 } {
   const el = document.createElement("div");
@@ -183,9 +184,9 @@ export function createLoadingScreen(container: HTMLElement): {
     <div style="font-size:11px;color:#d6d6d6;margin-top:8px;">Tip: Press Esc for Pause, E for Inventory, F3 for Debug, F9 to Record.</div>
   `;
   container.appendChild(el);
-  const statusEl = el.querySelector("#mc-loading-status")!;
+  const statusEl = el.querySelector("#mc-loading-status") as HTMLElement;
   const fillEl = el.querySelector("#mc-loading-fill") as HTMLElement;
-  const pctEl = el.querySelector("#mc-loading-pct")!;
+  const pctEl = el.querySelector("#mc-loading-pct") as HTMLElement;
 
   return {
     setProgress: (loaded: number, total: number, statusText: string) => {
@@ -194,6 +195,22 @@ export function createLoadingScreen(container: HTMLElement): {
       statusEl.textContent = statusText;
       fillEl.style.width = `${pct}%`;
       pctEl.textContent = `${pct}% (${loaded}/${total} chunks)`;
+    },
+    setError: (message: string, onBack: () => void) => {
+      statusEl.textContent = "Failed to start world";
+      statusEl.style.color = "#ff8888";
+      fillEl.style.width = "0%";
+      pctEl.textContent = message;
+      pctEl.style.color = "#ffb3b3";
+      pctEl.style.maxWidth = "min(720px, 90vw)";
+      pctEl.style.whiteSpace = "pre-wrap";
+      const back = document.createElement("button");
+      back.type = "button";
+      back.className = "mc-btn";
+      back.textContent = "Back to Title";
+      back.style.marginTop = "14px";
+      back.addEventListener("click", onBack);
+      el.appendChild(back);
     },
     remove: () => el.remove(),
   };

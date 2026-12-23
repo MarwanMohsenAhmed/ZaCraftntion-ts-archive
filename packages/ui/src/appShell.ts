@@ -90,23 +90,32 @@ export function mountAppShell(): void {
       const loader = createLoadingScreen(stage);
       loader.setProgress(0, 25, "Building terrain...");
       requestAnimationFrame(() => {
-        activeGame = new GameApp({
-          container: stage,
-          useWorkers: true,
-          creative: opts.creative ?? true,
-          initialSettings: settings,
-          onSettingsChange: updateSettings,
-          onOpenReplay: (bytes) => {
-            latestReplayBytes = bytes;
-          },
-          onNavigateMode: (target) => setMode(target),
-        });
-        const chunks = activeGame.runtime.world.store.columns.size;
-        const rd = Math.min(2, activeGame.runtime.settings.renderDistance);
-        const total = (rd * 2 + 1) * (rd * 2 + 1);
-        loader.setProgress(chunks, total, "Preparing chunks...");
-        activeGame.start();
-        loader.remove();
+        try {
+          activeGame = new GameApp({
+            container: stage,
+            useWorkers: true,
+            creative: opts.creative ?? true,
+            initialSettings: settings,
+            onSettingsChange: updateSettings,
+            onOpenReplay: (bytes) => {
+              latestReplayBytes = bytes;
+            },
+            onNavigateMode: (target) => setMode(target),
+          });
+          const chunks = activeGame.runtime.world.store.columns.size;
+          const rd = Math.min(2, activeGame.runtime.settings.renderDistance);
+          const total = (rd * 2 + 1) * (rd * 2 + 1);
+          loader.setProgress(chunks, total, "Preparing chunks...");
+          activeGame.start();
+          loader.remove();
+        } catch (error) {
+          activeGame = null;
+          console.error("ZaCraftntion failed to start Play mode", error);
+          loader.setError(
+            error instanceof Error ? error.message : String(error),
+            () => setMode("title"),
+          );
+        }
       });
     } else if (mode === "replay") {
       activeReplay = new ReplayStudioApp(stage, undefined, {

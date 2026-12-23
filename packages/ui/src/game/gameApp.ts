@@ -58,6 +58,24 @@ export interface GameAppOptions {
   readonly onNavigateMode?: (mode: "title" | "editor" | "replay") => void;
 }
 
+/**
+ * PlayRuntime generates the spawn chunks synchronously inside its constructor,
+ * so its dirty-chunk callback fires before GameApp has assigned `this.runtime`.
+ * Defer those bootstrap notifications instead of dereferencing the unassigned
+ * runtime; GameApp replays them from PlayRuntime.consumeDirtyChunks() once
+ * construction finishes. Without this guard Play died on the loading screen
+ * at 0/25 chunks with "Cannot read properties of undefined (reading 'world')".
+ */
+export function createChunkDirtyCallback(
+  getRuntime: () => PlayRuntime | undefined,
+  enqueue: (cx: number, cz: number, isPlayerEdit: boolean) => void,
+): (cx: number, cz: number, isPlayerEdit: boolean) => void {
+  return (cx, cz, isPlayerEdit) => {
+    if (!getRuntime()) return;
+    enqueue(cx, cz, isPlayerEdit);
+  };
+}
+
 function yawToCardinal(yawDeg: number): string {
   const norm = ((yawDeg % 360) + 360) % 360;
   if (norm < 45 || norm >= 315) return "North (-Z)";
@@ -139,8 +157,11 @@ export class GameApp {
       creative: options.creative ?? true,
       renderDistance: options.initialSettings?.renderDistance ?? 2,
       callbacks: {
-        onChunkMeshDirty: (cx, cz, isEdit) => this.enqueueChunkMesh(cx, cz, isEdit),
-        onChunkUnloaded: (cx, cz) => this.gpu.disposeChunk(cx, cz),
+        onChunkMeshDirty: createChunkDirtyCallback(
+          () => this.runtime,
+          (cx, cz, isEdit) => this.enqueueChunkMesh(cx, cz, isEdit),
+        ),
+        onChunkUnloaded: (cx, cz) => this.gpu?.disposeChunk(cx, cz),
       },
     });
     if (options.initialSettings) {
@@ -1112,7 +1133,9 @@ export class GameApp {
   }
 
   enqueueChunkMesh(cx: number, cz: number, isPlayerEdit = false): void {
-    const col = this.runtime.world.store.getChunk(cx, cz);
+    const runtime = (this as { runtime?: PlayRuntime }).runtime;
+    if (!runtime) return;
+    const col = runtime.world.store.getChunk(cx, cz);
     if (!col) return;
     for (let sy = 0; sy < col.sectionCount; sy++) {
       const sec = col.sections[sy];
